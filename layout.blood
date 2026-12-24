@@ -39,36 +39,70 @@ pub fn assign_columns(spec: DiagramSpec) -> Vec<u64> {
 
 /// Chooses natural attachment ports for an edge when not explicitly pinned.
 pub fn choose_ports(
+    direction: Direction,
     from_node: LayoutNode,
     to_node: LayoutNode,
     from_override: Option<PortSide>,
     to_override: Option<PortSide>,
 ) -> (PortSide, PortSide) {
-    let default_pair: (PortSide, PortSide) = if from_node.lane == to_node.lane {
-        if to_node.col > from_node.col {
-            (PortSide.Right, PortSide.Left)
-        } else if to_node.col < from_node.col {
-            (PortSide.Bottom, PortSide.Bottom)
-        } else if to_node.rect.y >= from_node.rect.y {
-            (PortSide.Bottom, PortSide.Top)
-        } else {
-            (PortSide.Top, PortSide.Bottom)
+    let default_pair: (PortSide, PortSide) = match direction {
+        Direction.Horizontal => {
+            if from_node.lane == to_node.lane {
+                if to_node.col > from_node.col {
+                    (PortSide.Right, PortSide.Left)
+                } else if to_node.col < from_node.col {
+                    (PortSide.Bottom, PortSide.Bottom)
+                } else if to_node.rect.y >= from_node.rect.y {
+                    (PortSide.Bottom, PortSide.Top)
+                } else {
+                    (PortSide.Top, PortSide.Bottom)
+                }
+            } else if to_node.lane > from_node.lane {
+                if to_node.col == from_node.col {
+                    (PortSide.Bottom, PortSide.Top)
+                } else if to_node.col > from_node.col {
+                    (PortSide.Bottom, PortSide.Left)
+                } else {
+                    (PortSide.Bottom, PortSide.Top)
+                }
+            } else {
+                if to_node.col == from_node.col {
+                    (PortSide.Top, PortSide.Bottom)
+                } else if to_node.col > from_node.col {
+                    (PortSide.Top, PortSide.Left)
+                } else {
+                    (PortSide.Top, PortSide.Bottom)
+                }
+            }
         }
-    } else if to_node.lane > from_node.lane {
-        if to_node.col == from_node.col {
-            (PortSide.Bottom, PortSide.Top)
-        } else if to_node.col > from_node.col {
-            (PortSide.Bottom, PortSide.Left)
-        } else {
-            (PortSide.Bottom, PortSide.Top)
-        }
-    } else {
-        if to_node.col == from_node.col {
-            (PortSide.Top, PortSide.Bottom)
-        } else if to_node.col > from_node.col {
-            (PortSide.Top, PortSide.Left)
-        } else {
-            (PortSide.Top, PortSide.Bottom)
+        Direction.Vertical => {
+            if from_node.lane == to_node.lane {
+                if to_node.col > from_node.col {
+                    (PortSide.Bottom, PortSide.Top)
+                } else if to_node.col < from_node.col {
+                    (PortSide.Right, PortSide.Right)
+                } else if to_node.rect.x >= from_node.rect.x {
+                    (PortSide.Right, PortSide.Left)
+                } else {
+                    (PortSide.Left, PortSide.Right)
+                }
+            } else if to_node.lane > from_node.lane {
+                if to_node.col == from_node.col {
+                    (PortSide.Right, PortSide.Left)
+                } else if to_node.col > from_node.col {
+                    (PortSide.Right, PortSide.Top)
+                } else {
+                    (PortSide.Right, PortSide.Left)
+                }
+            } else {
+                if to_node.col == from_node.col {
+                    (PortSide.Left, PortSide.Right)
+                } else if to_node.col > from_node.col {
+                    (PortSide.Left, PortSide.Top)
+                } else {
+                    (PortSide.Left, PortSide.Right)
+                }
+            }
         }
     }
 
@@ -120,67 +154,144 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
         }
     }
 
-    // Compute swimlane geometry (horizontal swimlanes: header on left, content on right).
-    let content_w: i64 = cfg.lane_pad_x * 2i64 + col_count.to_i64() * cfg.cell_w
-    let header_x: i64 = cfg.margin
-    let content_x: i64 = cfg.margin + cfg.header_w
-    let cur_y: i64 = cfg.margin + cfg.title_h
-
     let layout_lanes: Vec<LayoutLane> = []
-    for l in 0..lane_count {
-        let slots: i64 = lane_max_slots[l].to_i64()
-        let lane_h: i64 = cfg.lane_pad_y * 2i64 + slots * cfg.cell_h
-        layout_lanes.push(LayoutLane {
-            index: l,
-            id: spec.lanes[l].id.clone(),
-            title: spec.lanes[l].title.clone(),
-            header: Rect { x: header_x, y: cur_y, w: cfg.header_w, h: lane_h },
-            content: Rect { x: content_x, y: cur_y, w: content_w, h: lane_h },
-        })
-        cur_y += lane_h
-    }
-
-    let canvas_w: i64 = cfg.margin * 2i64 + cfg.header_w + content_w
-    let canvas_h: i64 = cur_y + cfg.margin
-
-    // Place each node centered inside its (lane, col, slot) cell.
     let layout_nodes: Vec<LayoutNode> = []
-    for i in 0..node_count {
-        let lane_idx: u64 = if lane_count == 0u64 {
-            0u64
-        } else if spec.nodes[i].lane < lane_count {
-            spec.nodes[i].lane
-        } else {
-            lane_count - 1u64
+    let canvas_w: i64 = 0i64
+    let canvas_h: i64 = 0i64
+
+    match spec.direction {
+        Direction.Horizontal => {
+            // Horizontal swimlanes: header on left, content on right, ranks progress left-to-right.
+            let content_w: i64 = cfg.lane_pad_x * 2i64 + col_count.to_i64() * cfg.cell_w
+            let header_x: i64 = cfg.margin
+            let content_x: i64 = cfg.margin + cfg.header_w
+            let cur_y: i64 = cfg.margin + cfg.title_h
+
+            for l in 0..lane_count {
+                let slots: i64 = lane_max_slots[l].to_i64()
+                let lane_h: i64 = cfg.lane_pad_y * 2i64 + slots * cfg.cell_h
+                layout_lanes.push(LayoutLane {
+                    index: l,
+                    id: spec.lanes[l].id.clone(),
+                    title: spec.lanes[l].title.clone(),
+                    header: Rect { x: header_x, y: cur_y, w: cfg.header_w, h: lane_h },
+                    content: Rect { x: content_x, y: cur_y, w: content_w, h: lane_h },
+                })
+                cur_y += lane_h
+            }
+
+            canvas_w = cfg.margin * 2i64 + cfg.header_w + content_w
+            canvas_h = cur_y + cfg.margin
+
+            for i in 0..node_count {
+                let lane_idx: u64 = if lane_count == 0u64 {
+                    0u64
+                } else if spec.nodes[i].lane < lane_count {
+                    spec.nodes[i].lane
+                } else {
+                    lane_count - 1u64
+                }
+                let col_idx: u64 = cols[i]
+                let slot_idx: u64 = node_slots[i]
+
+                let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
+                    NodeKind.Connector => (44i64, 44i64),
+                    NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
+                    _ => (cfg.node_w, cfg.node_h),
+                }
+
+                let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * cfg.cell_w
+                let lane_top: i64 = if lane_count > 0u64 {
+                    layout_lanes[lane_idx].content.y
+                } else {
+                    cfg.margin + cfg.title_h
+                }
+                let cell_y: i64 = lane_top + cfg.lane_pad_y + slot_idx.to_i64() * cfg.cell_h
+
+                let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
+                let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
+
+                layout_nodes.push(LayoutNode {
+                    index: i,
+                    id: spec.nodes[i].id.clone(),
+                    lane: lane_idx,
+                    col: col_idx,
+                    kind: spec.nodes[i].kind,
+                    label: spec.nodes[i].label.clone(),
+                    rect: Rect { x: nx, y: ny, w: nw, h: nh },
+                })
+            }
         }
-        let col_idx: u64 = cols[i]
-        let slot_idx: u64 = node_slots[i]
+        Direction.Vertical => {
+            // Vertical swimlanes: header on top, content below, ranks progress top-to-bottom.
+            let content_h: i64 = cfg.lane_pad_y * 2i64 + col_count.to_i64() * cfg.cell_h
+            let header_y: i64 = cfg.margin + cfg.title_h
+            let content_y: i64 = header_y + cfg.header_h
+            let cur_x: i64 = cfg.margin
 
-        let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
-            NodeKind.Connector => (44i64, 44i64),
-            NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
-            _ => (cfg.node_w, cfg.node_h),
+            for l in 0..lane_count {
+                let slots: i64 = lane_max_slots[l].to_i64()
+                let lane_w: i64 = cfg.lane_pad_x * 2i64 + slots * cfg.cell_w
+                layout_lanes.push(LayoutLane {
+                    index: l,
+                    id: spec.lanes[l].id.clone(),
+                    title: spec.lanes[l].title.clone(),
+                    header: Rect { x: cur_x, y: header_y, w: lane_w, h: cfg.header_h },
+                    content: Rect { x: cur_x, y: content_y, w: lane_w, h: content_h },
+                })
+                cur_x += lane_w
+            }
+
+            canvas_w = if lane_count == 0u64 {
+                cfg.margin * 2i64 + cfg.lane_pad_x * 2i64 + cfg.cell_w
+            } else {
+                cur_x + cfg.margin
+            }
+            canvas_h = content_y + content_h + cfg.margin
+
+            for i in 0..node_count {
+                let lane_idx: u64 = if lane_count == 0u64 {
+                    0u64
+                } else if spec.nodes[i].lane < lane_count {
+                    spec.nodes[i].lane
+                } else {
+                    lane_count - 1u64
+                }
+                let col_idx: u64 = cols[i]
+                let slot_idx: u64 = node_slots[i]
+
+                let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
+                    NodeKind.Connector => (44i64, 44i64),
+                    NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
+                    _ => (cfg.node_w, cfg.node_h),
+                }
+
+                let lane_left: i64 = if lane_count > 0u64 {
+                    layout_lanes[lane_idx].content.x
+                } else {
+                    cfg.margin
+                }
+                let cell_x: i64 = lane_left + cfg.lane_pad_x + slot_idx.to_i64() * cfg.cell_w
+                let cell_y: i64 = content_y + cfg.lane_pad_y + col_idx.to_i64() * cfg.cell_h
+
+                let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
+                let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
+
+                layout_nodes.push(LayoutNode {
+                    index: i,
+                    id: spec.nodes[i].id.clone(),
+                    lane: lane_idx,
+                    col: col_idx,
+                    kind: spec.nodes[i].kind,
+                    label: spec.nodes[i].label.clone(),
+                    rect: Rect { x: nx, y: ny, w: nw, h: nh },
+                })
+            }
         }
-
-        let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * cfg.cell_w
-        let lane_top: i64 = if lane_count > 0u64 { layout_lanes[lane_idx].content.y } else { cfg.margin + cfg.title_h }
-        let cell_y: i64 = lane_top + cfg.lane_pad_y + slot_idx.to_i64() * cfg.cell_h
-
-        let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
-        let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
-
-        layout_nodes.push(LayoutNode {
-            index: i,
-            id: spec.nodes[i].id.clone(),
-            lane: lane_idx,
-            col: col_idx,
-            kind: spec.nodes[i].kind,
-            label: spec.nodes[i].label.clone(),
-            rect: Rect { x: nx, y: ny, w: nw, h: nh },
-        })
     }
 
     let routed_edges: Vec<RoutedEdge> = route_all_edges(
+        spec.direction,
         layout_lanes,
         layout_nodes,
         spec.edges,

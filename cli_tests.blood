@@ -125,13 +125,44 @@ test "C-ABI and Wasm export buffer protocol handles sizing, round-trip, and bad 
     assert decoded.nodes.len() == 7u64
     assert decoded.edges.len() == 7u64
 
-    // Check JSON export returns valid report.
+    // Check JSON export runs both ISO 5807 validation and geometric invariant auditing.
     let cbuf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
     let cwritten: i32 = jalur_check_json(raw_bytes.view_of(), mut cbuf.slice_mut(0u64, 4096u64))
     assert cwritten > 0i32
     let cjson: str = std.text.from_utf8_slice(cbuf.view_of()[0..cwritten.to_u64()])?
     let creport: ValidationReport = std.json.decode<ValidationReport>(cjson)?
     assert creport.valid
+    assert creport.issues.is_empty()
+
+    // Check JSON export flags a geometric invariant error (manual bend inside blocker node).
+    let broken_geom: DiagramSpec = DiagramSpec {
+        title: "Broken Geom",
+        lanes: [LaneSpec { id: "l0", title: "Lane 0" }],
+        nodes: [
+            NodeSpec { id: "a", lane: 0u64, kind: NodeKind.Start, label: "A", col: .Some(0u64) },
+            NodeSpec { id: "b", lane: 0u64, kind: NodeKind.Process, label: "B", col: .Some(1u64) },
+            NodeSpec { id: "c", lane: 0u64, kind: NodeKind.End, label: "C", col: .Some(2u64) },
+        ],
+        edges: [
+            EdgeSpec {
+                id: "e0",
+                from: 0u64,
+                to: 2u64,
+                manual_bends: [Point { x: 546i64, y: 164i64 }],
+            },
+        ],
+    }
+    let broken_bytes: Vec<u8> = std.bytes.of_str(std.json.encode<DiagramSpec>(broken_geom))
+    let bwritten: i32 = jalur_check_json(broken_bytes.view_of(), mut cbuf.slice_mut(0u64, 4096u64))
+    assert bwritten > 0i32
+    let bjson: str = std.text.from_utf8_slice(cbuf.view_of()[0..bwritten.to_u64()])?
+    let breport: ValidationReport = std.json.decode<ValidationReport>(bjson)?
+    assert !breport.valid
+    let has_inv: bool = false
+    for iss in breport.issues {
+        if iss.code == "invariant" { has_inv = true }
+    }
+    assert has_inv
 
     // Invalid JSON returns -1 cleanly.
     let bad: Vec<u8> = std.bytes.of_str("{not json")

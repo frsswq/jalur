@@ -251,3 +251,20 @@ pub fn audit_layout_invariants(layout: LayoutResult) -> Vec<str> {
 
     violations
 }
+
+/// Runs structural + ISO 5807 validation together with layout routing and exhaustive
+/// geometric invariant auditing, returning a unified `ValidationReport`.
+pub fn check_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> ValidationReport {
+    let report: ValidationReport = validate_diagram(spec)
+    let layout: LayoutResult = layout_diagram(spec, cfg)
+    let geom_violations: Vec<str> = audit_layout_invariants(layout)
+    for v in geom_violations {
+        report.issues.push(ValidationIssue {
+            code: "invariant",
+            severity: Severity.Error,
+            message: v.clone(),
+        })
+        report.valid = false
+    }
+    report
+}

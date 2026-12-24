@@ -230,8 +230,15 @@ pub fn DiagramEditor.to_diagram(ed: DiagramEditor) -> DiagramSpec {
         lanes.push(LaneSpec { id: "L${l}", title: "Lane ${l}" })
     }
     let nodes: Vec<NodeSpec> = []
-    for i in 0..ed.node_lanes.len() {
-        let kind: NodeKind = if i == 0u64 { NodeKind.Start } else { NodeKind.Process }
+    let n: u64 = ed.node_lanes.len()
+    for i in 0..n {
+        let kind: NodeKind = if i == 0u64 {
+            NodeKind.Start
+        } else if i + 1u64 == n {
+            NodeKind.End
+        } else {
+            NodeKind.Process
+        }
         nodes.push(NodeSpec {
             id: "N${i}",
             lane: ed.node_lanes[i].to_u64(),

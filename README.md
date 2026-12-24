@@ -52,6 +52,7 @@ Fixing one visual rule often breaks another:
 Install [Blood](https://github.com/anomalyco/blood#get-started) (`0.0.22`+), then run:
 
 ```sh
+blood pkg fetch
 blood check --all-errors
 blood lint *.blood
 blood test --engine vm --skip-tag native

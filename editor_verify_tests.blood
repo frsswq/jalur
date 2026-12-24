@@ -316,6 +316,172 @@ test "refinement: concrete DiagramEditor matches formal model on every reachable
     sp.refine(space, mut sut, .{ name: "swimlane_editor_refine" }) { v: EditorView => v }
 }
 
+/// Core snapshot of diagram state (without undo depth) for formal 1-step undo modeling.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EditorCore {
+    pub lane_count: u8,
+    pub node_count: u8,
+    pub node_lanes: u32,
+    pub edge_mask: u16,
+    pub bend_mask: u16,
+}
+
+/// Abstract state tracking both the current diagram and an optional 1-step undo snapshot.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct UndoEditorView {
+    pub cur: EditorCore,
+    pub prev: Option<EditorCore>,
+}
+
+priv fn view_to_core(v: EditorView) -> EditorCore {
+    EditorCore {
+        lane_count: v.lane_count,
+        node_count: v.node_count,
+        node_lanes: v.node_lanes,
+        edge_mask: v.edge_mask,
+        bend_mask: v.bend_mask,
+    }
+}
+
+priv fn core_to_view(c: EditorCore, undo_depth: u8) -> EditorView {
+    EditorView {
+        lane_count: c.lane_count,
+        node_count: c.node_count,
+        node_lanes: c.node_lanes,
+        edge_mask: c.edge_mask,
+        bend_mask: c.bend_mask,
+        undo_depth,
+    }
+}
+
+priv fn snapshot_to_core(lane_count: u8, snap: EditorSnapshot) -> EditorCore {
+    let packed_lanes: u32 = 0u32
+    for i in 0..snap.node_lanes.len() {
+        packed_lanes = set_node_lane(packed_lanes, i.to_u8(), snap.node_lanes[i])
+    }
+    let e_mask: u16 = 0u16
+    for p in snap.edges {
+        e_mask = e_mask | edge_bit(p.0, p.1)
+    }
+    let b_mask: u16 = 0u16
+    for p in snap.pinned_bends {
+        b_mask = b_mask | edge_bit(p.0, p.1)
+    }
+    EditorCore {
+        lane_count,
+        node_count: snap.node_lanes.len().to_u8(),
+        node_lanes: packed_lanes,
+        edge_mask: e_mask,
+        bend_mask: b_mask,
+    }
+}
+
+/// Formal model extending `EditorModel` with exact 1-step `EditAction.Undo` semantics.
+@derive(Copy)
+pub struct UndoEditorModel {
+    pub inner: EditorModel,
+}
+
+impl verify.Named<EditAction> for UndoEditorModel {
+    fn action_name(m: Self, a: EditAction) -> str {
+        verify.Named.action_name(m.inner, a)
+    }
+}
+
+impl verify.Model<UndoEditorView, EditAction> for UndoEditorModel {
+    fn init(m: Self, mut out: Vec<UndoEditorView>) {
+        out.push(UndoEditorView {
+            cur: EditorCore {
+                lane_count: m.inner.lane_count,
+                node_count: 0u8,
+                node_lanes: 0u32,
+                edge_mask: 0u16,
+                bend_mask: 0u16,
+            },
+            prev: .None,
+        })
+    }
+    fn actions(m: Self, s: UndoEditorView, mut out: Vec<EditAction>) {
+        let depth: u8 = if s.prev is .Some(_) { 1u8 } else { 0u8 }
+        editor_model_actions(m.inner, core_to_view(s.cur, depth), mut out)
+        if s.prev is .Some(_) {
+            out.push(EditAction.Undo)
+        }
+    }
+    fn step(m: Self, s: UndoEditorView, a: EditAction) -> Option<UndoEditorView> {
+        match a {
+            EditAction.Undo => match s.prev {
+                .Some(p) => .Some(UndoEditorView { cur: p, prev: .None }),
+                .None => .None,
+            },
+            _ => {
+                let depth: u8 = if s.prev is .Some(_) { 1u8 } else { 0u8 }
+                match editor_model_step(m.inner, core_to_view(s.cur, depth), a) {
+                    .Some(next_v) => .Some(UndoEditorView {
+                        cur: view_to_core(next_v),
+                        prev: .Some(s.cur),
+                    }),
+                    .None => .None,
+                }
+            }
+        }
+    }
+    fn check(m: Self, s: UndoEditorView, mut broken: Vec<verify.FailureId>) {
+        let depth: u8 = if s.prev is .Some(_) { 1u8 } else { 0u8 }
+        editor_model_check(m.inner, core_to_view(s.cur, depth), mut broken)
+        match s.prev {
+            .Some(p) => editor_model_check(m.inner, core_to_view(p, 0u8), mut broken),
+            .None => {}
+        }
+    }
+}
+
+/// Concrete SUT adapter exposing both current state and 1-step undo snapshot.
+pub struct UndoEditorSut {
+    pub inner: DiagramEditor,
+}
+
+impl verify.Sut<UndoEditorView, EditAction> for UndoEditorSut {
+    fn reset(mut sut: Self) {
+        sut.inner = DiagramEditor.new(sut.inner.lane_count, sut.inner.max_nodes, sut.inner.max_undo)
+    }
+    fn apply(mut sut: Self, a: EditAction) fails { verify.Refused } {
+        sut.inner.apply_edit(a) catch {
+            EditRefused { .. } => fail verify.Refused {}
+        }
+    }
+    fn observe(sut: Self) -> UndoEditorView {
+        let cur: EditorCore = view_to_core(sut.inner.to_view())
+        let prev: Option<EditorCore> = if sut.inner.history.is_empty() {
+            .None
+        } else {
+            let last_idx: u64 = sut.inner.history.len() - 1u64
+            .Some(snapshot_to_core(sut.inner.lane_count, sut.inner.history[last_idx].clone()))
+        }
+        UndoEditorView { cur, prev }
+    }
+}
+
+impl verify.Snapshot<FullEditorSave> for UndoEditorSut {
+    fn save(sut: Self) -> FullEditorSave {
+        sut.inner.save_full()
+    }
+    fn restore(mut sut: Self, move snap: FullEditorSave) {
+        sut.inner.restore_full(move snap)
+    }
+}
+
+test "refinement with undo: concrete DiagramEditor matches formal 1-step undo model" {
+    let model: UndoEditorModel = UndoEditorModel {
+        inner: EditorModel { lane_count: 2u8, max_nodes: 2u8, max_undo: 1u8 },
+    }
+    let sp = verify.spec<UndoEditorModel, UndoEditorView, EditAction>(model)
+    let space = sp.explore(.{ name: "swimlane_editor_undo", deadlock: true })
+
+    let sut: UndoEditorSut = UndoEditorSut { inner: DiagramEditor.new(2u8, 2u8, 1u8) }
+    sp.refine(space, mut sut, .{ name: "swimlane_editor_undo_refine" }) { v: UndoEditorView => v }
+}
+
 test "mutation gate: broken editor model with orphan bends is caught" {
     let broken: EditorModel = EditorModel {
         lane_count: 2u8,

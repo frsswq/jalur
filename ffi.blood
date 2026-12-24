@@ -50,7 +50,7 @@ pub fn jalur_render_svg(input: [u8], mut out: [u8]) -> i32 {
 pub fn jalur_check_json(input: [u8], mut out: [u8]) -> i32 {
     let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
     let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
-    let report: ValidationReport = validate_diagram(spec)
+    let report: ValidationReport = check_diagram(spec, LayoutConfig {})
     let encoded: str = std.json.encode<ValidationReport>(report)
     write_slice_result(encoded, mut out)
 }

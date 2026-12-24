@@ -99,6 +99,7 @@ pub struct LayoutConfig {
     pub lane_pad_x: i64 = 40i64,
     pub lane_pad_y: i64 = 32i64,
     pub header_w: i64 = 148i64,
+    pub header_h: i64 = 44i64,
     pub track_gap: i64 = 14i64,
     pub margin: i64 = 28i64,
     pub title_h: i64 = 48i64,

@@ -338,11 +338,13 @@ pub fn build_routing_grid(
     let raw_y: Vec<i64> = [track_gap, canvas_h - track_gap]
 
     for l in lanes {
+        raw_x.push(l.content.x)
         raw_x.push(l.content.x + track_gap)
         raw_x.push(l.content.x + l.content.w - track_gap)
+        raw_x.push(l.content.x + l.content.w)
+        raw_y.push(l.content.y)
         raw_y.push(l.content.y + track_gap)
         raw_y.push(l.content.y + l.content.h - track_gap)
-        raw_y.push(l.content.y)
         raw_y.push(l.content.y + l.content.h)
     }
 
@@ -424,6 +426,7 @@ pub fn compute_jump_hops(mut edges: Vec<RoutedEdge>) {
 /// Routes all connectors in `edges` around `nodes` with shared-endpoint trunk merging,
 /// parallel track separation, manual bend preservation, and jump-hop calculation.
 pub fn route_all_edges(
+    direction: Direction,
     lanes: Vec<LayoutLane>,
     nodes: Vec<LayoutNode>,
     edges: Vec<EdgeSpec>,
@@ -443,6 +446,7 @@ pub fn route_all_edges(
     for e in edges {
         if e.from < nodes.len() && e.to < nodes.len() {
             let pair: (PortSide, PortSide) = choose_ports(
+                direction,
                 nodes[e.from],
                 nodes[e.to],
                 e.from_port,

@@ -23,6 +23,7 @@ jobs:
       - name: Check and lint
         run: |
           blood --version
+          blood pkg fetch
           blood check --all-errors
           blood lint *.blood
 
