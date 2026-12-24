@@ -1,0 +1,36 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Clang, LLD, Graphviz, and Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld graphviz
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build jalur native CLI and WebAssembly release artifacts
+        run: |
+          blood pkg fetch
+          blood build jalur.main --release -o ./jalur
+          blood build jalur --target wasm32-unknown-unknown --emit cdylib --release -o ./jalur.wasm
+          ls -lh ./jalur ./jalur.wasm
+
+      - name: Run head-to-head router benchmark
+        run: |
+          cd bench
+          npm install --no-audit --no-fund
+          node run.mjs | tee "$GITHUB_STEP_SUMMARY"
