@@ -5,18 +5,25 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  BLOOD_VERSION: "0.0.22"
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang, LLD, and Blood
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Clang, LLD, and pinned Blood toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "${BLOOD_VERSION}"
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
@@ -34,11 +41,14 @@ jobs:
 
       - name: Build native CLI, C-ABI shared library, and WebAssembly module
         run: |
-          blood build jalur.main -o ./jalur
+          blood build jalur.main --release -o ./jalur
+          ./jalur --version
           ./jalur demo ./demo.svg
           ./jalur check examples/expense-sop.json
-          ./jalur check examples/iso5807-full.json
-          ./jalur render examples/iso5807-full.json ./iso5807-full.svg
-          blood build jalur --emit cdylib --emit-header jalur.h -o libjalur.so
-          blood build jalur --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+          ./jalur check --json examples/iso5807-full.json
+          ./jalur render examples/iso5807-full.json ./iso5807-full.svg --theme print
+          cat examples/expense-sop.json | ./jalur check -
+          blood build jalur --release --emit cdylib --emit-header jalur.h -o libjalur.so
+          blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+          node sdk/js/test.mjs
           ls -lh ./jalur ./libjalur.so ./jalur.h ./jalur.wasm ./demo.svg

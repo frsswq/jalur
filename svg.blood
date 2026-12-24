@@ -1,5 +1,195 @@
 namespace jalur
 
+/// Resolved SVG color palette derived from `SvgTheme` presets and optional overrides.
+priv struct ResolvedPalette {
+    pub font: str,
+    pub bg: str,
+    pub title_text: str,
+    pub meta_bg: str,
+    pub meta_border: str,
+    pub meta_text: str,
+    pub lane_hdr_fill: str,
+    pub lane_even_fill: str,
+    pub lane_odd_fill: str,
+    pub lane_stroke: str,
+    pub lane_text: str,
+    pub edge_stroke: str,
+    pub ann_stroke: str,
+    pub edge_label_bg: str,
+    pub edge_label_text: str,
+    pub node_text: str,
+    pub start_fill: str,
+    pub start_stroke: str,
+    pub end_fill: str,
+    pub end_stroke: str,
+    pub process_fill: str,
+    pub process_stroke: str,
+    pub decision_fill: str,
+    pub decision_stroke: str,
+    pub doc_fill: str,
+    pub doc_stroke: str,
+    pub data_fill: str,
+    pub data_stroke: str,
+    pub sub_fill: str,
+    pub sub_stroke: str,
+    pub manual_fill: str,
+    pub manual_stroke: str,
+    pub db_fill: str,
+    pub db_cap_fill: str,
+    pub db_stroke: str,
+    pub conn_fill: str,
+    pub conn_stroke: str,
+    pub offpage_fill: str,
+    pub offpage_stroke: str,
+    pub ann_fill: str,
+}
+
+priv fn resolve_palette(theme: SvgTheme) -> ResolvedPalette {
+    let base: ResolvedPalette = match theme.preset {
+        ThemePreset.Light => ResolvedPalette {
+            font: theme.font_family.clone(),
+            bg: "#f8fafc",
+            title_text: "#0f172a",
+            meta_bg: "#f1f5f9",
+            meta_border: "#cbd5e1",
+            meta_text: "#334155",
+            lane_hdr_fill: "#e2e8f0",
+            lane_even_fill: "#ffffff",
+            lane_odd_fill: "#f1f5f9",
+            lane_stroke: "#94a3b8",
+            lane_text: "#1e293b",
+            edge_stroke: "#334155",
+            ann_stroke: "#64748b",
+            edge_label_bg: "#ffffff",
+            edge_label_text: "#475569",
+            node_text: "#0f172a",
+            start_fill: "#ecfdf5",
+            start_stroke: "#047857",
+            end_fill: "#fef2f2",
+            end_stroke: "#b91c1c",
+            process_fill: "#ffffff",
+            process_stroke: "#1e293b",
+            decision_fill: "#fffbeb",
+            decision_stroke: "#b45309",
+            doc_fill: "#eff6ff",
+            doc_stroke: "#1d4ed8",
+            data_fill: "#f0f9ff",
+            data_stroke: "#0369a1",
+            sub_fill: "#f8fafc",
+            sub_stroke: "#1e293b",
+            manual_fill: "#fff7ed",
+            manual_stroke: "#c2410c",
+            db_fill: "#f0fdf4",
+            db_cap_fill: "#dcfce7",
+            db_stroke: "#15803d",
+            conn_fill: "#f5f3ff",
+            conn_stroke: "#6d28d9",
+            offpage_fill: "#fdf4ff",
+            offpage_stroke: "#a21caf",
+            ann_fill: "#f8fafc",
+        },
+        ThemePreset.Dark => ResolvedPalette {
+            font: theme.font_family.clone(),
+            bg: "#0f172a",
+            title_text: "#f8fafc",
+            meta_bg: "#1e293b",
+            meta_border: "#334155",
+            meta_text: "#cbd5e1",
+            lane_hdr_fill: "#1e293b",
+            lane_even_fill: "#0f172a",
+            lane_odd_fill: "#172033",
+            lane_stroke: "#475569",
+            lane_text: "#e2e8f0",
+            edge_stroke: "#cbd5e1",
+            ann_stroke: "#94a3b8",
+            edge_label_bg: "#1e293b",
+            edge_label_text: "#e2e8f0",
+            node_text: "#f8fafc",
+            start_fill: "#064e3b",
+            start_stroke: "#34d399",
+            end_fill: "#7f1d1d",
+            end_stroke: "#f87171",
+            process_fill: "#1e293b",
+            process_stroke: "#cbd5e1",
+            decision_fill: "#78350f",
+            decision_stroke: "#fbbf24",
+            doc_fill: "#1e3a8a",
+            doc_stroke: "#60a5fa",
+            data_fill: "#0c4a6e",
+            data_stroke: "#38bdf8",
+            sub_fill: "#1e293b",
+            sub_stroke: "#94a3b8",
+            manual_fill: "#7c2d12",
+            manual_stroke: "#fb923c",
+            db_fill: "#14532d",
+            db_cap_fill: "#166534",
+            db_stroke: "#4ade80",
+            conn_fill: "#4c1d95",
+            conn_stroke: "#c084fc",
+            offpage_fill: "#701a75",
+            offpage_stroke: "#e879f9",
+            ann_fill: "#1e293b",
+        },
+        ThemePreset.Print => ResolvedPalette {
+            font: theme.font_family.clone(),
+            bg: "#ffffff",
+            title_text: "#000000",
+            meta_bg: "#ffffff",
+            meta_border: "#000000",
+            meta_text: "#111111",
+            lane_hdr_fill: "#eeeeee",
+            lane_even_fill: "#ffffff",
+            lane_odd_fill: "#fafafa",
+            lane_stroke: "#333333",
+            lane_text: "#000000",
+            edge_stroke: "#000000",
+            ann_stroke: "#333333",
+            edge_label_bg: "#ffffff",
+            edge_label_text: "#000000",
+            node_text: "#000000",
+            start_fill: "#ffffff",
+            start_stroke: "#000000",
+            end_fill: "#ffffff",
+            end_stroke: "#000000",
+            process_fill: "#ffffff",
+            process_stroke: "#000000",
+            decision_fill: "#ffffff",
+            decision_stroke: "#000000",
+            doc_fill: "#ffffff",
+            doc_stroke: "#000000",
+            data_fill: "#ffffff",
+            data_stroke: "#000000",
+            sub_fill: "#ffffff",
+            sub_stroke: "#000000",
+            manual_fill: "#ffffff",
+            manual_stroke: "#000000",
+            db_fill: "#ffffff",
+            db_cap_fill: "#f5f5f5",
+            db_stroke: "#000000",
+            conn_fill: "#ffffff",
+            conn_stroke: "#000000",
+            offpage_fill: "#ffffff",
+            offpage_stroke: "#000000",
+            ann_fill: "#ffffff",
+        },
+    }
+
+    if theme.background is .Some(v) { base.bg = v.clone() }
+    if theme.stroke is .Some(v) {
+        base.edge_stroke = v.clone()
+        base.process_stroke = v.clone()
+    }
+    if theme.text is .Some(v) {
+        base.title_text = v.clone()
+        base.node_text = v.clone()
+        base.lane_text = v.clone()
+    }
+    if theme.lane_header_fill is .Some(v) { base.lane_hdr_fill = v.clone() }
+    if theme.lane_even_fill is .Some(v) { base.lane_even_fill = v.clone() }
+    if theme.lane_odd_fill is .Some(v) { base.lane_odd_fill = v.clone() }
+    base
+}
+
 /// Escapes XML special characters for safe SVG text and attributes.
 pub fn escape_xml(s: str) -> str {
     let out: str = ""
@@ -81,7 +271,7 @@ priv fn build_edge_path(e: RoutedEdge, crossing_style: CrossingStyle) -> str {
     out
 }
 
-/// Computes label placement coordinates for an edge.
+/// Computes the primary label anchor point for an edge.
 /// For Decision exits (ISO 5807 clause 10.3.2), anchors near the exiting branch;
 /// otherwise centers on the middle polyline segment.
 priv fn edge_label_position(e: RoutedEdge) -> Point {
@@ -113,6 +303,56 @@ priv fn edge_label_position(e: RoutedEdge) -> Point {
     Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 - 8i64 }
 }
 
+priv fn label_box_for(pos: Point, est_w: i64) -> Rect {
+    Rect { x: pos.x - est_w / 2i64, y: pos.y - 11i64, w: est_w, h: 15i64 }
+}
+
+priv fn label_box_clear(box_r: Rect, nodes: Vec<LayoutNode>, placed_boxes: Vec<Rect>) -> bool {
+    for nd in nodes {
+        if box_r.overlaps_rect(nd.rect) {
+            return false
+        }
+    }
+    for pb in placed_boxes {
+        if box_r.overlaps_rect(pb) {
+            return false
+        }
+    }
+    true
+}
+
+/// Picks a collision-free label anchor point near `edge_label_position(e)` by testing
+/// the primary position and deterministic offsets against node boxes and placed labels.
+priv fn choose_edge_label_pos(
+    e: RoutedEdge,
+    est_w: i64,
+    nodes: Vec<LayoutNode>,
+    placed_boxes: Vec<Rect>,
+) -> Point {
+    let base: Point = edge_label_position(e)
+    let candidates: Vec<Point> = [
+        base,
+        Point { x: base.x, y: base.y + 20i64 },
+        Point { x: base.x, y: base.y - 18i64 },
+        Point { x: base.x + 24i64, y: base.y },
+        Point { x: base.x - 24i64, y: base.y },
+        Point { x: base.x + 24i64, y: base.y + 20i64 },
+        Point { x: base.x - 24i64, y: base.y - 18i64 },
+    ]
+    for s_idx in 0..(e.points.len() - 1u64) {
+        let a: Point = e.points[s_idx]
+        let b: Point = e.points[s_idx + 1u64]
+        candidates.push(Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 - 8i64 })
+        candidates.push(Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 + 14i64 })
+    }
+    for cand in candidates {
+        if label_box_clear(label_box_for(cand, est_w), nodes, placed_boxes) {
+            return cand
+        }
+    }
+    base
+}
+
 priv fn iso5807_kind_name(kind: NodeKind) -> str {
     match kind {
         NodeKind.Start => "Start",
@@ -130,64 +370,119 @@ priv fn iso5807_kind_name(kind: NodeKind) -> str {
     }
 }
 
+/// Renders centered single-line or multi-line wrapped SVG text inside a shape.
+priv fn render_wrapped_text(
+    label: str,
+    max_cols: u64,
+    cx: i64,
+    cy: i64,
+    font_size: i64,
+    font_weight: str,
+    fill: str,
+    font: str,
+    mut out: str,
+) {
+    let lines: Vec<str> = wrap_label_lines(label, max_cols)
+    if lines.len() <= 1u64 {
+        let single: str = if lines.is_empty() { "" } else { escape_xml(lines[0]) }
+        out.push("    <text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escape_xml(font)}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">${single}</text>\n")
+        return
+    }
+    let line_h: i64 = font_size + 4i64
+    let shown: u64 = if lines.len() > 6u64 { 6u64 } else { lines.len() }
+    let total_h: i64 = (shown - 1u64).to_i64() * line_h
+    let first_y: i64 = cy - total_h / 2i64
+    out.push("    <text x=\"${cx}\" y=\"${first_y}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escape_xml(font)}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">\n")
+    for idx in 0..shown {
+        let y: i64 = first_y + idx.to_i64() * line_h
+        let line_txt: str = if idx + 1u64 == shown && lines.len() > shown {
+            "${escape_xml(lines[idx])}..."
+        } else {
+            escape_xml(lines[idx])
+        }
+        out.push("      <tspan x=\"${cx}\" y=\"${y}\">${line_txt}</tspan>\n")
+    }
+    out.push("    </text>\n")
+}
+
+/// Renders an ISO 9001 / QMS document-control metadata strip beneath the diagram title.
+priv fn render_metadata_strip(meta: DocumentMetadata, width: i64, pal: ResolvedPalette, mut out: str) {
+    let parts: Vec<str> = []
+    if !meta.document_id.trim().is_empty() { parts.push("Doc ID: ${meta.document_id.trim()}") }
+    if !meta.revision.trim().is_empty() { parts.push("Rev: ${meta.revision.trim()}") }
+    if !meta.effective_date.trim().is_empty() { parts.push("Effective: ${meta.effective_date.trim()}") }
+    if !meta.owner.trim().is_empty() { parts.push("Owner: ${meta.owner.trim()}") }
+    if !meta.approver.trim().is_empty() { parts.push("Approver: ${meta.approver.trim()}") }
+    if !meta.classification.trim().is_empty() { parts.push("Classification: ${meta.classification.trim()}") }
+    if parts.is_empty() { return }
+
+    let summary: str = std.text.join(parts, "  |  ")
+    let box_w: i64 = if width > 56i64 { width - 56i64 } else { width }
+    out.push("  <g data-qms-metadata=\"true\">\n")
+    out.push("    <rect x=\"28\" y=\"46\" width=\"${box_w}\" height=\"24\" rx=\"3\" fill=\"${pal.meta_bg}\" stroke=\"${pal.meta_border}\" stroke-width=\"1\"/>\n")
+    out.push("    <text x=\"38\" y=\"58\" dominant-baseline=\"central\" font-family=\"${escape_xml(pal.font)}\" font-size=\"11\" font-weight=\"500\" fill=\"${pal.meta_text}\">${escape_xml(summary)}</text>\n")
+    out.push("  </g>\n")
+}
+
 /// Renders one ISO 5807:1985 flowchart node as SVG elements.
-priv fn render_node_svg(nd: LayoutNode, mut out: str) {
+priv fn render_node_svg(nd: LayoutNode, pal: ResolvedPalette, mut out: str) {
     let r: Rect = nd.rect
     let cx: i64 = r.x + r.w / 2i64
     let cy: i64 = r.y + r.h / 2i64
     let x_r: i64 = r.x + r.w
     let y_b: i64 = r.y + r.h
-    let label: str = escape_xml(nd.label)
+    let kind_name: str = iso5807_kind_name(nd.kind)
 
-    out.push("  <g data-node-id=\"${escape_xml(nd.id)}\" data-iso5807-kind=\"${iso5807_kind_name(nd.kind)}\">\n")
+    out.push("  <g data-node-id=\"${escape_xml(nd.id)}\" data-iso5807-kind=\"${kind_name}\">\n")
+    out.push("    <title>${escape_xml(nd.label)} (${kind_name})</title>\n")
 
     match nd.kind {
         NodeKind.Start => {
             // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#ecfdf5\" stroke=\"#047857\" stroke-width=\"2\"/>\n")
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"${pal.start_fill}\" stroke=\"${pal.start_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.End => {
             // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#fef2f2\" stroke=\"#b91c1c\" stroke-width=\"2\"/>\n")
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"${pal.end_fill}\" stroke=\"${pal.end_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.Process => {
             // ISO 5807 clause 9.2.1: Process (sharp 90-degree rectangle).
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#ffffff\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.process_fill}\" stroke=\"${pal.process_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Decision => {
             // ISO 5807 clause 9.2.6: Decision (diamond).
-            out.push("    <polygon points=\"${cx},${r.y} ${x_r},${cy} ${cx},${y_b} ${r.x},${cy}\" fill=\"#fffbeb\" stroke=\"#b45309\" stroke-width=\"1.75\"/>\n")
+            out.push("    <polygon points=\"${cx},${r.y} ${x_r},${cy} ${cx},${y_b} ${r.x},${cy}\" fill=\"${pal.decision_fill}\" stroke=\"${pal.decision_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Document => {
             // ISO 5807 clause 9.1.4: Document (wavy-bottom rectangle).
             let y_wave: i64 = y_b - 8i64
             let q3: i64 = r.x + (r.w * 3i64) / 4i64
             let y_lo: i64 = y_b - 14i64
-            out.push("    <path d=\"M ${r.x} ${r.y} H ${x_r} V ${y_wave} Q ${q3} ${y_lo} ${cx} ${y_wave} T ${r.x} ${y_wave} Z\" fill=\"#eff6ff\" stroke=\"#1d4ed8\" stroke-width=\"1.75\"/>\n")
+            out.push("    <path d=\"M ${r.x} ${r.y} H ${x_r} V ${y_wave} Q ${q3} ${y_lo} ${cx} ${y_wave} T ${r.x} ${y_wave} Z\" fill=\"${pal.doc_fill}\" stroke=\"${pal.doc_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Data => {
             // ISO 5807 clause 9.1.1: Data / Input-Output (parallelogram).
             let skew: i64 = 12i64
             let tl_x: i64 = r.x + skew
             let br_x: i64 = x_r - skew
-            out.push("    <polygon points=\"${tl_x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${r.x},${y_b}\" fill=\"#f0f9ff\" stroke=\"#0369a1\" stroke-width=\"1.75\"/>\n")
+            out.push("    <polygon points=\"${tl_x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${r.x},${y_b}\" fill=\"${pal.data_fill}\" stroke=\"${pal.data_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Subprocess => {
             // ISO 5807 clause 9.2.2: Predefined Process (double vertical side bars).
             let bar_l: i64 = r.x + 12i64
             let bar_r: i64 = x_r - 12i64
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#f8fafc\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
-            out.push("    <line x1=\"${bar_l}\" y1=\"${r.y}\" x2=\"${bar_l}\" y2=\"${y_b}\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>\n")
-            out.push("    <line x1=\"${bar_r}\" y1=\"${r.y}\" x2=\"${bar_r}\" y2=\"${y_b}\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>\n")
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.sub_fill}\" stroke=\"${pal.sub_stroke}\" stroke-width=\"1.75\"/>\n")
+            out.push("    <line x1=\"${bar_l}\" y1=\"${r.y}\" x2=\"${bar_l}\" y2=\"${y_b}\" stroke=\"${pal.sub_stroke}\" stroke-width=\"1.5\"/>\n")
+            out.push("    <line x1=\"${bar_r}\" y1=\"${r.y}\" x2=\"${bar_r}\" y2=\"${y_b}\" stroke=\"${pal.sub_stroke}\" stroke-width=\"1.5\"/>\n")
         }
         NodeKind.ManualOperation => {
             // ISO 5807 clause 9.2.3: Manual Operation (inverted trapezoid).
             let inset: i64 = 12i64
             let bl_x: i64 = r.x + inset
             let br_x: i64 = x_r - inset
-            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${bl_x},${y_b}\" fill=\"#fff7ed\" stroke=\"#c2410c\" stroke-width=\"1.75\"/>\n")
+            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${bl_x},${y_b}\" fill=\"${pal.manual_fill}\" stroke=\"${pal.manual_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Database => {
             // ISO 5807 clause 9.1.7: Stored Data / Direct-Access Storage (cylinder).
@@ -195,81 +490,96 @@ priv fn render_node_svg(nd: LayoutNode, mut out: str) {
             let ry: i64 = 8i64
             let top_y: i64 = r.y + ry
             let bot_y: i64 = y_b - ry
-            out.push("    <path d=\"M ${r.x} ${top_y} V ${bot_y} A ${rx} ${ry} 0 0 0 ${x_r} ${bot_y} V ${top_y} Z\" fill=\"#f0fdf4\" stroke=\"#15803d\" stroke-width=\"1.75\"/>\n")
-            out.push("    <ellipse cx=\"${cx}\" cy=\"${top_y}\" rx=\"${rx}\" ry=\"${ry}\" fill=\"#dcfce7\" stroke=\"#15803d\" stroke-width=\"1.75\"/>\n")
+            out.push("    <path d=\"M ${r.x} ${top_y} V ${bot_y} A ${rx} ${ry} 0 0 0 ${x_r} ${bot_y} V ${top_y} Z\" fill=\"${pal.db_fill}\" stroke=\"${pal.db_stroke}\" stroke-width=\"1.75\"/>\n")
+            out.push("    <ellipse cx=\"${cx}\" cy=\"${top_y}\" rx=\"${rx}\" ry=\"${ry}\" fill=\"${pal.db_cap_fill}\" stroke=\"${pal.db_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Connector => {
             // ISO 5807 clause 9.4.1: On-page Connector (circle).
             let rad: i64 = min_i64(r.w, r.h) / 2i64
-            out.push("    <circle cx=\"${cx}\" cy=\"${cy}\" r=\"${rad}\" fill=\"#f5f3ff\" stroke=\"#6d28d9\" stroke-width=\"2\"/>\n")
+            out.push("    <circle cx=\"${cx}\" cy=\"${cy}\" r=\"${rad}\" fill=\"${pal.conn_fill}\" stroke=\"${pal.conn_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.OffPageConnector => {
             // Off-page continuation connector (home-plate pentagon).
             let shoulder_y: i64 = r.y + (r.h * 3i64) / 5i64
-            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${x_r},${shoulder_y} ${cx},${y_b} ${r.x},${shoulder_y}\" fill=\"#fdf4ff\" stroke=\"#a21caf\" stroke-width=\"1.75\"/>\n")
+            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${x_r},${shoulder_y} ${cx},${y_b} ${r.x},${shoulder_y}\" fill=\"${pal.offpage_fill}\" stroke=\"${pal.offpage_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Annotation => {
             // ISO 5807 clause 9.3.2: Annotation (open bracket).
             let cap_x: i64 = r.x + 14i64
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#f8fafc\" fill-opacity=\"0.85\" stroke=\"none\"/>\n")
-            out.push("    <path d=\"M ${cap_x} ${r.y} H ${r.x} V ${y_b} H ${cap_x}\" fill=\"none\" stroke=\"#64748b\" stroke-width=\"1.75\"/>\n")
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.ann_fill}\" fill-opacity=\"0.85\" stroke=\"none\"/>\n")
+            out.push("    <path d=\"M ${cap_x} ${r.y} H ${r.x} V ${y_b} H ${cap_x}\" fill=\"none\" stroke=\"${pal.ann_stroke}\" stroke-width=\"1.75\"/>\n")
         }
     }
 
     let text_y: i64 = if nd.kind is .Database { cy + 4i64 } else { cy }
-    out.push("    <text x=\"${cx}\" y=\"${text_y}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"12\" font-weight=\"500\" fill=\"#0f172a\">${label}</text>\n  </g>\n")
+    render_wrapped_text(nd.label, label_wrap_cols(nd.kind), cx, text_y, 12i64, "500", pal.node_text, pal.font, mut out)
+    out.push("  </g>\n")
 }
 
-/// Renders a complete `LayoutResult` into a standalone ISO 5807:1985 SVG 1.1 document.
+/// Renders a complete `LayoutResult` into an accessible standalone ISO 5807:1985 SVG 1.1 document.
 pub fn render_svg(layout: LayoutResult) -> str {
+    let pal: ResolvedPalette = resolve_palette(layout.theme)
     let title: str = escape_xml(layout.title)
-    let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${layout.width}\" height=\"${layout.height}\" viewBox=\"0 0 ${layout.width} ${layout.height}\">\n"
+    let font: str = escape_xml(pal.font)
+    let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"${title}\" width=\"${layout.width}\" height=\"${layout.height}\" viewBox=\"0 0 ${layout.width} ${layout.height}\">\n"
+    out.push("  <title>${title}</title>\n")
+    out.push("  <desc>ISO 5807:1985 swimlane flowchart with ${layout.lanes.len()} lanes, ${layout.nodes.len()} nodes, and ${layout.edges.len()} connectors.</desc>\n")
     out.push("  <defs>\n")
     out.push("    <marker id=\"jalur-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">\n")
-    out.push("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#334155\"/>\n")
+    out.push("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"${pal.edge_stroke}\"/>\n")
     out.push("    </marker>\n")
     out.push("  </defs>\n")
-    out.push("  <rect x=\"0\" y=\"0\" width=\"${layout.width}\" height=\"${layout.height}\" fill=\"#f8fafc\"/>\n")
-    out.push("  <text x=\"28\" y=\"34\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"18\" font-weight=\"700\" fill=\"#0f172a\">${title}</text>\n")
+    out.push("  <rect x=\"0\" y=\"0\" width=\"${layout.width}\" height=\"${layout.height}\" fill=\"${pal.bg}\"/>\n")
+    out.push("  <text x=\"28\" y=\"34\" font-family=\"${font}\" font-size=\"18\" font-weight=\"700\" fill=\"${pal.title_text}\">${title}</text>\n")
+
+    if layout.metadata is .Some(meta) && meta.has_content() {
+        render_metadata_strip(meta, layout.width, pal, mut out)
+    }
 
     for l in layout.lanes {
-        let fill: str = if l.index % 2u64 == 0u64 { "#ffffff" } else { "#f1f5f9" }
+        let is_even: bool = l.index % 2u64 == 0u64
         let hdr: Rect = l.header
         let cnt: Rect = l.content
         let hcx: i64 = hdr.x + hdr.w / 2i64
         let hcy: i64 = hdr.y + hdr.h / 2i64
         out.push("  <g data-lane-id=\"${escape_xml(l.id)}\">\n")
-        out.push("    <rect x=\"${hdr.x}\" y=\"${hdr.y}\" width=\"${hdr.w}\" height=\"${hdr.h}\" fill=\"#e2e8f0\" stroke=\"#94a3b8\" stroke-width=\"1.25\"/>\n")
-        out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${fill}\" stroke=\"#94a3b8\" stroke-width=\"1.25\"/>\n")
-        out.push("    <text x=\"${hcx}\" y=\"${hcy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"13\" font-weight=\"600\" fill=\"#1e293b\">${escape_xml(l.title)}</text>\n")
+        out.push("    <rect x=\"${hdr.x}\" y=\"${hdr.y}\" width=\"${hdr.w}\" height=\"${hdr.h}\" fill=\"${pal.lane_hdr_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
+        if is_even {
+            out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${pal.lane_even_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
+        } else {
+            out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${pal.lane_odd_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
+        }
+        render_wrapped_text(l.title, 16u64, hcx, hcy, 13i64, "600", pal.lane_text, pal.font, mut out)
         out.push("  </g>\n")
     }
+
+    let placed_label_boxes: Vec<Rect> = []
 
     for e in layout.edges {
         let d: str = build_edge_path(e, layout.crossing_style)
         out.push("  <g data-edge-id=\"${escape_xml(e.id)}\">\n")
         match e.kind {
             EdgeKind.Flow => {
-                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1.75\" stroke-linejoin=\"round\" marker-end=\"url(#jalur-arrow)\"/>\n")
+                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"${pal.edge_stroke}\" stroke-width=\"1.75\" stroke-linejoin=\"round\" marker-end=\"url(#jalur-arrow)\"/>\n")
             }
             EdgeKind.Annotation => {
-                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#64748b\" stroke-width=\"1.5\" stroke-dasharray=\"5,4\" stroke-linejoin=\"round\"/>\n")
+                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"${pal.ann_stroke}\" stroke-width=\"1.5\" stroke-dasharray=\"5,4\" stroke-linejoin=\"round\"/>\n")
             }
         }
         if !e.label.is_empty() && e.points.len() >= 2u64 {
-            let pos: Point = edge_label_position(e)
             let esc_lbl: str = escape_xml(e.label)
             let est_w: i64 = (e.label.len().to_i64() * 7i64) + 10i64
-            let box_x: i64 = pos.x - est_w / 2i64
-            let box_y: i64 = pos.y - 11i64
-            out.push("    <rect x=\"${box_x}\" y=\"${box_y}\" width=\"${est_w}\" height=\"15\" rx=\"3\" fill=\"#ffffff\" fill-opacity=\"0.9\"/>\n")
-            out.push("    <text x=\"${pos.x}\" y=\"${pos.y}\" text-anchor=\"middle\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#475569\">${esc_lbl}</text>\n")
+            let pos: Point = choose_edge_label_pos(e, est_w, layout.nodes, placed_label_boxes)
+            let box_r: Rect = label_box_for(pos, est_w)
+            placed_label_boxes.push(box_r)
+            out.push("    <rect x=\"${box_r.x}\" y=\"${box_r.y}\" width=\"${box_r.w}\" height=\"${box_r.h}\" rx=\"3\" fill=\"${pal.edge_label_bg}\" fill-opacity=\"0.92\"/>\n")
+            out.push("    <text x=\"${pos.x}\" y=\"${pos.y}\" text-anchor=\"middle\" font-family=\"${font}\" font-size=\"11\" font-weight=\"600\" fill=\"${pal.edge_label_text}\">${esc_lbl}</text>\n")
         }
         out.push("  </g>\n")
     }
 
     for nd in layout.nodes {
-        render_node_svg(nd, mut out)
+        render_node_svg(nd, pal, mut out)
     }
 
     out.push("</svg>\n")

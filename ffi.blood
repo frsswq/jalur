@@ -19,38 +19,97 @@ priv fn write_slice_result(text: str, mut out: [u8]) -> i32 {
     n.to_i32()
 }
 
+priv fn decode_bounded_spec(input: [u8]) -> Option<DiagramSpec> {
+    let limits: ResourceLimits = ResourceLimits {}
+    if input.len() > limits.max_input_bytes {
+        return .None
+    }
+    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return .None }
+    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return .None }
+    if !validate_resource_limits(spec, limits).is_empty() {
+        return .None
+    }
+    .Some(spec)
+}
+
 /// Decodes `DiagramSpec` JSON from `input`, computes layout and orthogonal routes,
 /// and writes `LayoutResult` JSON into `out`.
-/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid or over-limit input.
 @export("jalur_layout_json")
 pub fn jalur_layout_json(input: [u8], mut out: [u8]) -> i32 {
-    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
-    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
-    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let .Some(spec) = decode_bounded_spec(input) else { return -1i32 }
+    let cfg: LayoutConfig = match spec.config {
+        .Some(c) => c,
+        .None => LayoutConfig {},
+    }
+    let layout: LayoutResult = layout_diagram(spec, cfg)
     let encoded: str = std.json.encode<LayoutResult>(layout)
     write_slice_result(encoded, mut out)
 }
 
 /// Decodes `DiagramSpec` JSON from `input`, lays out and routes the flowchart,
-/// and writes standalone SVG XML into `out`.
-/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+/// and writes accessible standalone SVG XML into `out`.
+/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid or over-limit input.
 @export("jalur_render_svg")
 pub fn jalur_render_svg(input: [u8], mut out: [u8]) -> i32 {
-    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
-    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
-    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let .Some(spec) = decode_bounded_spec(input) else { return -1i32 }
+    let cfg: LayoutConfig = match spec.config {
+        .Some(c) => c,
+        .None => LayoutConfig {},
+    }
+    let layout: LayoutResult = layout_diagram(spec, cfg)
     let svg: str = render_svg(layout)
     write_slice_result(svg, mut out)
 }
 
-/// Decodes `DiagramSpec` JSON from `input`, validates ISO 5807 rules and geometric invariants,
-/// and writes `ValidationReport` JSON into `out`.
-/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+/// Decodes `DiagramSpec` JSON from `input`, validates resource limits, ISO 5807 rules,
+/// and geometric invariants, and writes a structured `ValidationReport` JSON into `out`.
+/// Always returns structured JSON diagnostics even for malformed UTF-8, invalid JSON, or over-limit inputs.
 @export("jalur_check_json")
 pub fn jalur_check_json(input: [u8], mut out: [u8]) -> i32 {
-    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
-    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
-    let report: ValidationReport = check_diagram(spec, LayoutConfig {})
+    let limits: ResourceLimits = ResourceLimits {}
+    if input.len() > limits.max_input_bytes {
+        let rep: ValidationReport = ValidationReport {
+            valid: false,
+            issues: [ValidationIssue {
+                code: "limit_input_bytes",
+                severity: Severity.Error,
+                message: "input size ${input.len()} bytes exceeds limit ${limits.max_input_bytes}",
+            }],
+        }
+        return write_slice_result(std.json.encode<ValidationReport>(rep), mut out)
+    }
+    let raw: str = std.text.from_utf8_slice(input) catch {
+        std.Malformed { .. } => {
+            let rep: ValidationReport = ValidationReport {
+                valid: false,
+                issues: [ValidationIssue {
+                    code: "invalid_utf8",
+                    severity: Severity.Error,
+                    message: "input payload is not valid UTF-8",
+                }],
+            }
+            return write_slice_result(std.json.encode<ValidationReport>(rep), mut out)
+        }
+    }
+    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch {
+        std.json.Bad { .. } => {
+            let rep: ValidationReport = ValidationReport {
+                valid: false,
+                issues: [ValidationIssue {
+                    code: "invalid_json",
+                    severity: Severity.Error,
+                    message: "input payload is not a valid DiagramSpec JSON document",
+                }],
+            }
+            return write_slice_result(std.json.encode<ValidationReport>(rep), mut out)
+        }
+    }
+    let cfg: LayoutConfig = match spec.config {
+        .Some(c) => c,
+        .None => LayoutConfig {},
+    }
+    let report: ValidationReport = check_diagram(spec, cfg)
     let encoded: str = std.json.encode<ValidationReport>(report)
     write_slice_result(encoded, mut out)
 }

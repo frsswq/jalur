@@ -54,6 +54,51 @@ pub enum EdgeKind {
     Annotation,
 }
 
+/// Built-in visual color palette presets for SVG export.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ThemePreset {
+    Light,
+    Dark,
+    Print,
+}
+
+/// Configurable visual theme for standalone SVG export.
+@derive(Eq, Show, std.Json)
+pub struct SvgTheme {
+    pub preset: ThemePreset = .Light,
+    pub font_family: str = "Inter, system-ui, sans-serif",
+    pub background: Option<str> = .None,
+    pub stroke: Option<str> = .None,
+    pub text: Option<str> = .None,
+    pub lane_header_fill: Option<str> = .None,
+    pub lane_even_fill: Option<str> = .None,
+    pub lane_odd_fill: Option<str> = .None,
+}
+
+/// Optional ISO 9001 / QMS document control header metadata rendered in SVG export.
+@derive(Eq, Show, std.Json)
+pub struct DocumentMetadata {
+    pub document_id: str = "",
+    pub revision: str = "",
+    pub effective_date: str = "",
+    pub owner: str = "",
+    pub approver: str = "",
+    pub classification: str = "",
+}
+
+/// Resource ceilings protecting multi-tenant deployments from pathological inputs and OOM.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ResourceLimits {
+    pub max_input_bytes: u64 = 2097152u64,
+    pub max_lanes: u64 = 64u64,
+    pub max_nodes: u64 = 2000u64,
+    pub max_edges: u64 = 10000u64,
+    pub max_col: u64 = 512u64,
+    pub max_bends_per_edge: u64 = 32u64,
+    pub max_label_bytes: u64 = 1024u64,
+    pub max_grid_states: u64 = 2000000u64,
+}
+
 /// Attachment side on a node bounding box.
 @derive(Copy, Eq, Ord, Hash, Show, std.Json)
 pub enum PortSide {
@@ -118,9 +163,13 @@ pub struct EdgeSpec {
 /// Complete input flowchart specification.
 @derive(Eq, Show, std.Json)
 pub struct DiagramSpec {
+    pub schema_version: str = "1.0",
     pub title: str,
     pub direction: Direction = .Horizontal,
     pub crossing_style: CrossingStyle = .IsoStraight,
+    pub config: Option<LayoutConfig> = .None,
+    pub theme: Option<SvgTheme> = .None,
+    pub metadata: Option<DocumentMetadata> = .None,
     pub lanes: Vec<LaneSpec>,
     pub nodes: Vec<NodeSpec>,
     pub edges: Vec<EdgeSpec>,
@@ -186,8 +235,11 @@ pub struct RoutedEdge {
 /// Complete deterministic layout and routing output.
 @derive(Eq, Show, std.Json)
 pub struct LayoutResult {
+    pub schema_version: str = "1.0",
     pub title: str,
     pub crossing_style: CrossingStyle = .IsoStraight,
+    pub theme: SvgTheme = SvgTheme {},
+    pub metadata: Option<DocumentMetadata> = .None,
     pub width: i64,
     pub height: i64,
     pub lanes: Vec<LayoutLane>,
@@ -346,6 +398,68 @@ pub fn Segment.proper_cross_point(s1: Segment, s2: Segment) -> Option<Point> {
 /// (merging into a target port, splitting from a source port, or chaining through a port).
 pub fn edges_share_endpoint(start_a: Point, end_a: Point, start_b: Point, end_b: Point) -> bool {
     start_a == start_b || end_a == end_b || start_a == end_b || end_a == start_b
+}
+
+/// Returns true when any QMS document-control metadata field is non-empty.
+pub fn DocumentMetadata.has_content(meta: DocumentMetadata) -> bool {
+    !meta.document_id.trim().is_empty()
+        || !meta.revision.trim().is_empty()
+        || !meta.effective_date.trim().is_empty()
+        || !meta.owner.trim().is_empty()
+        || !meta.approver.trim().is_empty()
+        || !meta.classification.trim().is_empty()
+}
+
+/// Wraps `label` on word boundaries so each line has at most `max_chars` bytes/characters,
+/// safely honoring UTF-8 character boundaries when breaking long tokens.
+pub fn wrap_label_lines(label: str, max_chars: u64) -> Vec<str> {
+    let limit: u64 = if max_chars < 4u64 { 4u64 } else { max_chars }
+    let trimmed: str = label.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let out: Vec<str> = []
+    for raw_line in trimmed.lines() {
+        let cur: str = ""
+        for raw_word in raw_line.split(" ") {
+            let word: str = raw_word.trim()
+            if word.is_empty() { continue }
+            if word.len() > limit {
+                if !cur.is_empty() {
+                    out.push(cur)
+                    cur = ""
+                }
+                let start: u64 = 0u64
+                while start < word.len() {
+                    let target: u64 = if start + limit < word.len() { start + limit } else { word.len() }
+                    let end: u64 = word.floor_char_boundary(target)
+                    let safe_end: u64 = if end <= start {
+                        let next_c: u64 = start + 1u64
+                        while next_c < word.len() && !word.is_char_boundary(next_c) {
+                            next_c += 1u64
+                        }
+                        next_c
+                    } else {
+                        end
+                    }
+                    out.push(word[start..safe_end].clone())
+                    start = safe_end
+                }
+            } else if cur.is_empty() {
+                cur = word
+            } else if cur.len() + 1u64 + word.len() <= limit {
+                cur.push(" ")
+                cur.push(word)
+            } else {
+                out.push(cur)
+                cur = word
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur)
+        }
+    }
+    out
 }
 
 /// Port anchor point on a node rectangle.

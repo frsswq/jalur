@@ -11,8 +11,86 @@ priv fn connector_group_key(kind: NodeKind, label: str) -> str {
     }
 }
 
-/// Validates structural integrity and strict ISO 5807:1985 flowchart conformance on `spec`.
+priv fn validation_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([
+        0x6au8, 0x61u8, 0x6cu8, 0x75u8, 0x72u8, 0x2du8, 0x69u8, 0x73u8,
+        0x6fu8, 0x35u8, 0x38u8, 0x30u8, 0x37u8, 0x2du8, 0x76u8, 0x31u8,
+    ])
+}
+
+/// Validates input complexity against `limits` before running expensive layout or routing work.
+pub fn validate_resource_limits(spec: DiagramSpec, limits: ResourceLimits) -> Vec<ValidationIssue> {
+    let issues: Vec<ValidationIssue> = []
+    if spec.title.len() > limits.max_label_bytes {
+        issues.push(ValidationIssue {
+            code: "limit_title_bytes",
+            severity: Severity.Error,
+            message: "diagram title length ${spec.title.len()} exceeds limit ${limits.max_label_bytes}",
+        })
+    }
+    if spec.lanes.len() > limits.max_lanes {
+        issues.push(ValidationIssue {
+            code: "limit_lanes",
+            severity: Severity.Error,
+            message: "lane count ${spec.lanes.len()} exceeds limit ${limits.max_lanes}",
+        })
+    }
+    if spec.nodes.len() > limits.max_nodes {
+        issues.push(ValidationIssue {
+            code: "limit_nodes",
+            severity: Severity.Error,
+            message: "node count ${spec.nodes.len()} exceeds limit ${limits.max_nodes}",
+        })
+    }
+    if spec.edges.len() > limits.max_edges {
+        issues.push(ValidationIssue {
+            code: "limit_edges",
+            severity: Severity.Error,
+            message: "edge count ${spec.edges.len()} exceeds limit ${limits.max_edges}",
+        })
+    }
+    for nd in spec.nodes {
+        if nd.label.len() > limits.max_label_bytes {
+            issues.push(ValidationIssue {
+                code: "limit_label_bytes",
+                severity: Severity.Error,
+                message: "node '${nd.id}' label length ${nd.label.len()} exceeds limit ${limits.max_label_bytes}",
+            })
+        }
+        if nd.col is .Some(c) && c > limits.max_col {
+            issues.push(ValidationIssue {
+                code: "limit_col",
+                severity: Severity.Error,
+                message: "node '${nd.id}' column ${c} exceeds limit ${limits.max_col}",
+            })
+        }
+    }
+    for e in spec.edges {
+        if e.label.len() > limits.max_label_bytes {
+            issues.push(ValidationIssue {
+                code: "limit_label_bytes",
+                severity: Severity.Error,
+                message: "edge '${e.id}' label length ${e.label.len()} exceeds limit ${limits.max_label_bytes}",
+            })
+        }
+        if e.manual_bends.len() > limits.max_bends_per_edge {
+            issues.push(ValidationIssue {
+                code: "limit_bends",
+                severity: Severity.Error,
+                message: "edge '${e.id}' bend count ${e.manual_bends.len()} exceeds limit ${limits.max_bends_per_edge}",
+            })
+        }
+    }
+    issues
+}
+
+/// Validates structural integrity, resource bounds, and strict ISO 5807:1985 conformance on `spec`.
 pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
+    let limit_issues: Vec<ValidationIssue> = validate_resource_limits(spec, ResourceLimits {})
+    if !limit_issues.is_empty() {
+        return ValidationReport { valid: false, issues: limit_issues }
+    }
+
     let issues: Vec<ValidationIssue> = []
     let lane_count: u64 = spec.lanes.len()
     let node_count: u64 = spec.nodes.len()
@@ -25,19 +103,22 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
         })
     }
 
-    let seen_nodes: Set<str> = Set.new<str>()
+    let skey: std.crypto.SipKey = validation_sip_key()
+    let seen_nodes: std.SecureMap<str, bool> = std.SecureMap.with_key<str, bool>(skey)
     let start_indices: Vec<u64> = []
     let end_indices: Vec<u64> = []
     let flow_node_count: u64 = 0u64
 
     for i in 0..node_count {
         let nd: NodeSpec = spec.nodes[i].clone()
-        if !seen_nodes.insert(nd.id.clone()) {
+        if seen_nodes.get_cloned(nd.id.clone()) is .Some(_) {
             issues.push(ValidationIssue {
                 code: "duplicate_node_id",
                 severity: Severity.Error,
                 message: "duplicate node id '${nd.id}'",
             })
+        } else {
+            seen_nodes.insert(nd.id.clone(), true)
         }
         if lane_count > 0u64 && nd.lane >= lane_count {
             issues.push(ValidationIssue {
@@ -110,11 +191,12 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
         })
     }
 
-    // Track paired connector counts and out/in roles per connector group.
-    let conn_total: Map<str, u64> = Map.new<str, u64>()
-    let conn_out: Map<str, u64> = Map.new<str, u64>()
-    let conn_in: Map<str, u64> = Map.new<str, u64>()
-    let conn_labels: Map<str, str> = Map.new<str, str>()
+    // Track paired connector counts and out/in roles using SipHash-2-4 `SecureMap`
+    // to prevent hash-flooding on untrusted connector labels.
+    let conn_total: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(skey)
+    let conn_out: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(skey)
+    let conn_in: std.SecureMap<str, u64> = std.SecureMap.with_key<str, u64>(skey)
+    let conn_labels: std.SecureMap<str, str> = std.SecureMap.with_key<str, str>(skey)
 
     for i in 0..node_count {
         let id: str = spec.nodes[i].id.clone()
@@ -444,11 +526,19 @@ pub fn audit_layout_invariants(layout: LayoutResult) -> Vec<str> {
     violations
 }
 
-/// Runs structural + ISO 5807 validation together with layout routing and exhaustive
-/// geometric invariant auditing, returning a unified `ValidationReport`.
+/// Runs resource-bound, structural, and ISO 5807 validation together with layout routing
+/// and exhaustive geometric invariant auditing, returning a unified `ValidationReport`.
 pub fn check_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> ValidationReport {
+    let limit_issues: Vec<ValidationIssue> = validate_resource_limits(spec, ResourceLimits {})
+    if !limit_issues.is_empty() {
+        return ValidationReport { valid: false, issues: limit_issues }
+    }
+    let effective_cfg: LayoutConfig = match spec.config {
+        .Some(c) => c,
+        .None => cfg,
+    }
     let report: ValidationReport = validate_diagram(spec)
-    let layout: LayoutResult = layout_diagram(spec, cfg)
+    let layout: LayoutResult = layout_diagram(spec, effective_cfg)
     let geom_violations: Vec<str> = audit_layout_invariants(layout)
     for v in geom_violations {
         report.issues.push(ValidationIssue {

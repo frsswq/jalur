@@ -117,13 +117,35 @@ pub fn choose_ports(
     (fp, tp)
 }
 
-priv fn node_dimensions(kind: NodeKind, cfg: LayoutConfig) -> (i64, i64) {
+/// Returns the maximum characters per wrapped label line for `kind`.
+pub fn label_wrap_cols(kind: NodeKind) -> u64 {
     match kind {
+        NodeKind.Connector | NodeKind.OffPageConnector => 6u64,
+        NodeKind.Decision => 14u64,
+        NodeKind.Data | NodeKind.Subprocess | NodeKind.ManualOperation => 15u64,
+        _ => 18u64,
+    }
+}
+
+priv fn node_dimensions(kind: NodeKind, label: str, cfg: LayoutConfig) -> (i64, i64) {
+    let base: (i64, i64) = match kind {
         NodeKind.Connector => (44i64, 44i64),
         NodeKind.OffPageConnector => (48i64, 48i64),
         NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
         _ => (cfg.node_w, cfg.node_h),
     }
+    if kind is .Connector | .OffPageConnector {
+        return base
+    }
+    let lines: Vec<str> = wrap_label_lines(label, label_wrap_cols(kind))
+    let line_count: u64 = lines.len()
+    if line_count <= 2u64 {
+        return base
+    }
+    let clamped_lines: u64 = if line_count > 6u64 { 6u64 } else { line_count }
+    let extra_h: i64 = (clamped_lines - 2u64).to_i64() * 16i64
+    let extra_w: i64 = if kind is .Decision { extra_h } else { 0i64 }
+    (base.0 + extra_w, base.1 + extra_h)
 }
 
 /// Computes deterministic swimlane bounds, collision-free node rectangles, and routed edges.
@@ -138,13 +160,27 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
     }
     let col_count: u64 = if node_count == 0u64 { 1u64 } else { max_col + 1u64 }
 
-    // Count how many nodes land in each (lane, col) cell and assign each node a slot index.
+    // Count how many nodes land in each (lane, col) cell and compute dynamic node sizes.
     let total_cells: u64 = lane_count * col_count
     let cell_counts: Vec<u64> = Vec.filled<u64>(total_cells, 0u64)
     let node_slots: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
     let lane_max_slots: Vec<u64> = Vec.filled<u64>(lane_count, 1u64)
+    let node_ws: Vec<i64> = Vec.filled<i64>(node_count, cfg.node_w)
+    let node_hs: Vec<i64> = Vec.filled<i64>(node_count, cfg.node_h)
+    let lane_cell_h: Vec<i64> = Vec.filled<i64>(lane_count, cfg.cell_h)
+    let lane_cell_w: Vec<i64> = Vec.filled<i64>(lane_count, cfg.cell_w)
+    let max_cell_w: i64 = cfg.cell_w
+    let max_cell_h: i64 = cfg.cell_h
 
     for i in 0..node_count {
+        let (nw, nh): (i64, i64) = node_dimensions(spec.nodes[i].kind, spec.nodes[i].label, cfg)
+        node_ws[i] = nw
+        node_hs[i] = nh
+        let req_h: i64 = nh + 56i64
+        let req_w: i64 = nw + 76i64
+        if req_w > max_cell_w { max_cell_w = req_w }
+        if req_h > max_cell_h { max_cell_h = req_h }
+
         let lane_idx: u64 = if lane_count == 0u64 {
             0u64
         } else if spec.nodes[i].lane < lane_count {
@@ -160,7 +196,18 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
             if slot + 1u64 > lane_max_slots[lane_idx] {
                 lane_max_slots[lane_idx] = slot + 1u64
             }
+            if req_h > lane_cell_h[lane_idx] {
+                lane_cell_h[lane_idx] = req_h
+            }
+            if req_w > lane_cell_w[lane_idx] {
+                lane_cell_w[lane_idx] = req_w
+            }
         }
+    }
+
+    let meta_h: i64 = match spec.metadata {
+        .Some(m) => if m.has_content() { 34i64 } else { 0i64 },
+        .None => 0i64,
     }
 
     let layout_lanes: Vec<LayoutLane> = []
@@ -171,14 +218,14 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
     match spec.direction {
         Direction.Horizontal => {
             // Horizontal swimlanes: header on left, content on right, ranks progress left-to-right.
-            let content_w: i64 = cfg.lane_pad_x * 2i64 + col_count.to_i64() * cfg.cell_w
+            let content_w: i64 = cfg.lane_pad_x * 2i64 + col_count.to_i64() * max_cell_w
             let header_x: i64 = cfg.margin
             let content_x: i64 = cfg.margin + cfg.header_w
-            let cur_y: i64 = cfg.margin + cfg.title_h
+            let cur_y: i64 = cfg.margin + cfg.title_h + meta_h
 
             for l in 0..lane_count {
                 let slots: i64 = lane_max_slots[l].to_i64()
-                let lane_h: i64 = cfg.lane_pad_y * 2i64 + slots * cfg.cell_h
+                let lane_h: i64 = cfg.lane_pad_y * 2i64 + slots * lane_cell_h[l]
                 layout_lanes.push(LayoutLane {
                     index: l,
                     id: spec.lanes[l].id.clone(),
@@ -202,19 +249,20 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
                 }
                 let col_idx: u64 = cols[i]
                 let slot_idx: u64 = node_slots[i]
+                let nw: i64 = node_ws[i]
+                let nh: i64 = node_hs[i]
+                let row_h: i64 = if lane_count > 0u64 { lane_cell_h[lane_idx] } else { max_cell_h }
 
-                let (nw, nh): (i64, i64) = node_dimensions(spec.nodes[i].kind, cfg)
-
-                let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * cfg.cell_w
+                let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * max_cell_w
                 let lane_top: i64 = if lane_count > 0u64 {
                     layout_lanes[lane_idx].content.y
                 } else {
-                    cfg.margin + cfg.title_h
+                    cfg.margin + cfg.title_h + meta_h
                 }
-                let cell_y: i64 = lane_top + cfg.lane_pad_y + slot_idx.to_i64() * cfg.cell_h
+                let cell_y: i64 = lane_top + cfg.lane_pad_y + slot_idx.to_i64() * row_h
 
-                let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
-                let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
+                let nx: i64 = cell_x + (max_cell_w - nw) / 2i64
+                let ny: i64 = cell_y + (row_h - nh) / 2i64
 
                 layout_nodes.push(LayoutNode {
                     index: i,
@@ -229,14 +277,14 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
         }
         Direction.Vertical => {
             // Vertical swimlanes: header on top, content below, ranks progress top-to-bottom.
-            let content_h: i64 = cfg.lane_pad_y * 2i64 + col_count.to_i64() * cfg.cell_h
-            let header_y: i64 = cfg.margin + cfg.title_h
+            let content_h: i64 = cfg.lane_pad_y * 2i64 + col_count.to_i64() * max_cell_h
+            let header_y: i64 = cfg.margin + cfg.title_h + meta_h
             let content_y: i64 = header_y + cfg.header_h
             let cur_x: i64 = cfg.margin
 
             for l in 0..lane_count {
                 let slots: i64 = lane_max_slots[l].to_i64()
-                let lane_w: i64 = cfg.lane_pad_x * 2i64 + slots * cfg.cell_w
+                let lane_w: i64 = cfg.lane_pad_x * 2i64 + slots * lane_cell_w[l]
                 layout_lanes.push(LayoutLane {
                     index: l,
                     id: spec.lanes[l].id.clone(),
@@ -248,7 +296,7 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
             }
 
             canvas_w = if lane_count == 0u64 {
-                cfg.margin * 2i64 + cfg.lane_pad_x * 2i64 + cfg.cell_w
+                cfg.margin * 2i64 + cfg.lane_pad_x * 2i64 + max_cell_w
             } else {
                 cur_x + cfg.margin
             }
@@ -264,19 +312,20 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
                 }
                 let col_idx: u64 = cols[i]
                 let slot_idx: u64 = node_slots[i]
-
-                let (nw, nh): (i64, i64) = node_dimensions(spec.nodes[i].kind, cfg)
+                let nw: i64 = node_ws[i]
+                let nh: i64 = node_hs[i]
+                let col_w: i64 = if lane_count > 0u64 { lane_cell_w[lane_idx] } else { max_cell_w }
 
                 let lane_left: i64 = if lane_count > 0u64 {
                     layout_lanes[lane_idx].content.x
                 } else {
                     cfg.margin
                 }
-                let cell_x: i64 = lane_left + cfg.lane_pad_x + slot_idx.to_i64() * cfg.cell_w
-                let cell_y: i64 = content_y + cfg.lane_pad_y + col_idx.to_i64() * cfg.cell_h
+                let cell_x: i64 = lane_left + cfg.lane_pad_x + slot_idx.to_i64() * col_w
+                let cell_y: i64 = content_y + cfg.lane_pad_y + col_idx.to_i64() * max_cell_h
 
-                let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
-                let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
+                let nx: i64 = cell_x + (col_w - nw) / 2i64
+                let ny: i64 = cell_y + (max_cell_h - nh) / 2i64
 
                 layout_nodes.push(LayoutNode {
                     index: i,
@@ -301,9 +350,17 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
         cfg,
     )
 
+    let out_theme: SvgTheme = match spec.theme {
+        .Some(t) => t.clone(),
+        .None => SvgTheme {},
+    }
+
     LayoutResult {
+        schema_version: spec.schema_version.clone(),
         title: spec.title.clone(),
         crossing_style: spec.crossing_style,
+        theme: out_theme,
+        metadata: spec.metadata.clone(),
         width: canvas_w,
         height: canvas_h,
         lanes: layout_lanes,

@@ -45,13 +45,13 @@ Fixing one visual rule often breaks another:
 
 ## What `jalur` provides
 
-- **Deterministic swimlane layout (`layout.blood`)**: Supports both horizontal and vertical swimlanes, assigns cycle-safe column ranks, expands lane tracks for stacked cells, and guarantees every node stays inside its assigned swimlane with zero node-to-node overlaps.
-- **Orthogonal A* router (`route.blood`)**: Routes connectors on a visibility grid with reusable generation-stamped buffers, bend penalties, crossing penalties, obstacle avoidance, parallel-track separation, shared-endpoint trunk merging, manual bend preservation, and proper-crossing detection.
-- **Strict ISO 5807:1985 & geometric validator (`validate.blood`)**: Enforces structural validity, strict ISO 5807:1985 rules (Start/End terminator degrees, labeled Decision branches, paired out/in Connectors, forward and reverse reachability, no self-loops), and exhaustive geometric invariants on routed output.
-- **Standalone ISO 5807 SVG exporter (`svg.blood`)**: Renders swimlane bands, all 12 ISO 5807 shapes, arrowheads, dashed annotation links, branch-anchored labels, straight ISO 5807 crossings (default), and optional jump-hop arcs with zero external dependencies.
+- **Deterministic swimlane layout (`layout.blood`)**: Supports horizontal and vertical swimlanes, assigns cycle-safe column ranks, wraps long multi-line node labels with dynamic box and lane sizing, and guarantees every node stays inside its assigned swimlane with zero node-to-node overlaps.
+- **Indexed orthogonal A* router (`route.blood`)**: Precomputes a spatial grid-edge index (`RouteGridIndex`) for `O(1)` amortized obstacle and collinear-overlap checks with reusable generation-stamped buffers, bend penalties, obstacle avoidance, parallel-track separation, shared-endpoint trunk merging, manual bend preservation, and proper-crossing detection.
+- **Strict ISO 5807:1985 & multi-tenant validator (`validate.blood`)**: Enforces `ResourceLimits` DoS bounds, SipHash-2-4 `std.SecureMap` lookups on untrusted IDs and connector labels, strict ISO 5807:1985 rules (Start/End terminator degrees, labeled Decision branches, paired out/in Connectors, forward and reverse reachability, no self-loops), and exhaustive geometric invariants on routed output.
+- **Accessible, themed ISO 5807 SVG exporter (`svg.blood`)**: Renders swimlane bands, all 12 ISO 5807 shapes, multi-line `<tspan>` labels, collision-avoiding edge labels, `Light`/`Dark`/`Print` themes with color/font overrides, optional ISO 9001 QMS document-control metadata strips, `<title>`/`<desc>`/`role="img"` accessibility attributes, straight ISO 5807 crossings (default), and optional jump-hop arcs with zero external dependencies.
 - **Interactive editor state machine (`editor_model.blood`)**: Concrete stateful swimlane editor with bounded undo history, formally checked against an abstract specification.
-- **Effect-typed CLI (`main.blood`)**: Runs `demo`, `render`, `layout`, and `check` over explicit `std.sys.Fs` and `std.sys.Stdio` services so CLI workflows are tested in memory with `MemFs`.
-- **C-ABI and WebAssembly exports (`ffi.blood`)**: Exposes `jalur_abi_version`, `jalur_layout_json`, `jalur_render_svg`, and `jalur_check_json` over flat byte slices for `cdylib`, `staticlib`, and `wasm32-unknown-unknown` builds.
+- **Pipeline-ready CLI (`main.blood`)**: Runs `demo`, `render`, `layout`, and `check` over explicit `std.sys.Fs` and `std.sys.Stdio` services with stdin (`-`), `--json`, `--theme light|dark|print`, and `--version`.
+- **C-ABI, WebAssembly, JSON Schemas & JS/TS SDK (`ffi.blood`, `schema/`, `sdk/js/`)**: Exposes `jalur_abi_version`, `jalur_layout_json`, `jalur_render_svg`, and `jalur_check_json` over flat byte slices, accompanied by Draft 2020-12 JSON Schemas and the zero-dependency `@jalur/wasm` TypeScript/JavaScript SDK.
 
 ## Formal verification and test suite
 
@@ -88,42 +88,46 @@ Native builds and native test execution require **Clang 16+** and **LLD** (`wasm
 blood test
 
 # Build and run the CLI
-blood build jalur.main -o ./jalur
+blood build jalur.main --release -o ./jalur
+./jalur --version
 ./jalur demo sop.svg
 ./jalur check examples/expense-sop.json
-./jalur check examples/iso5807-full.json
-./jalur render examples/iso5807-full.json out.svg
-./jalur layout examples/expense-sop.json
+./jalur check --json examples/iso5807-full.json
+./jalur render examples/iso5807-full.json out.svg --theme print
+cat examples/expense-sop.json | ./jalur layout -
 
 # Build C-ABI shared library + C header
-blood build jalur --emit cdylib --emit-header jalur.h -o libjalur.so
+blood build jalur --release --emit cdylib --emit-header jalur.h -o libjalur.so
 
-# Build WebAssembly module
-blood build jalur --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+# Build WebAssembly module and verify the JS/TS SDK
+blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+node sdk/js/test.mjs
 ```
 
-## C-ABI / WebAssembly buffer protocol
+## C-ABI, WebAssembly, Schemas & JS/TS SDK
 
 Every exported processing function takes an input UTF-8 JSON slice and a caller-provided output byte buffer:
 
 - `jalur_abi_version() -> u32`: Returns `1`.
-- `jalur_layout_json(input, out) -> i32`: Decodes `DiagramSpec` JSON and writes `LayoutResult` JSON.
-- `jalur_render_svg(input, out) -> i32`: Decodes `DiagramSpec` JSON and writes standalone SVG XML.
-- `jalur_check_json(input, out) -> i32`: Decodes `DiagramSpec` JSON and writes `ValidationReport` JSON.
+- `jalur_layout_json(input, out) -> i32`: Decodes `DiagramSpec` JSON (bounded by `ResourceLimits`), honors `spec.config`, and writes `LayoutResult` JSON.
+- `jalur_render_svg(input, out) -> i32`: Decodes `DiagramSpec` JSON and writes accessible standalone SVG XML (honoring `spec.config`, `spec.theme`, and `spec.metadata`).
+- `jalur_check_json(input, out) -> i32`: Always writes a structured `ValidationReport` JSON, including for malformed UTF-8, invalid JSON, resource-limit violations, ISO 5807 violations, and geometric invariant errors.
 
 Return values:
 - `>= 0`: Exact number of bytes written to `out`.
 - `< -1`: Output buffer was too small; allocate `-return_value` bytes and retry.
-- `-1`: Input was invalid UTF-8 or malformed `DiagramSpec` JSON.
+- `-1`: Input was invalid UTF-8, malformed `DiagramSpec` JSON, or exceeded `ResourceLimits` (call `jalur_check_json` for structured diagnostics).
+
+JSON Schemas live in [schema/](schema/) (`diagram-spec.schema.json`, `layout-result.schema.json`, `validation-report.schema.json`), and a zero-dependency TypeScript/JavaScript Wasm wrapper lives in [sdk/js/](sdk/js/).
+See [SECURITY.md](SECURITY.md) for resource bounds, capability isolation, and vulnerability reporting.
 
 ## Limitations and trade-offs
 
 - **Sequential edge routing**: `route_all_edges` routes connectors in input order on a static visibility grid using A* with bend and crossing penalties.
-  This guarantees deterministic output and fast execution, but earlier connectors can claim tracks that force later unrelated connectors onto detours.
-- **Fallback routing**: If a manual bend point lies inside an obstacle or no collision-free grid leg exists, the router falls back to a simple L-shaped polyline and sets `RoutedEdge.used_fallback = true`.
+  This guarantees deterministic output and fast execution, but earlier connectors can claim tracks that force later unrelated connectors onto detours and parallel tracks are not globally nudged.
+- **Fallback routing**: If a manual bend point lies inside an obstacle, the grid exceeds `ResourceLimits.max_grid_states`, or no collision-free grid leg exists, the router falls back to a simple L-shaped polyline and sets `RoutedEdge.used_fallback = true`.
   Use `check` or `jalur_check_json` to reject layouts with geometric invariant violations.
-- **Unseeded hash maps**: Structural validation uses `std.Map` and `std.Set` for deterministic iteration without requiring `std.sys.Random`.
-  If you process untrusted input diagrams in a multi-tenant service, bound input sizes at the caller or switch validation maps to `std.SecureMap`.
+- **Deterministic SipHash key**: Structural validation uses `std.SecureMap.with_key` (SipHash-2-4) with a deterministic key rather than `std.sys.Random` so validation stays pure and deterministic in Wasm without host RNG imports, paired with `ResourceLimits` caps (`max_nodes: 2000`).
 - **Bounded formal editor model**: Exhaustive model checking and refinement in `editor_verify_tests.blood` prove invariants over bounded instances (`2` lanes, `2` nodes, `1`-step undo), while `DiagramEditor` tracks pinned bends per edge pair rather than explicit canvas coordinates.
 - **Single-package layout**: Core layout, C-ABI/Wasm exports (`ffi.blood`), and the CLI (`main.blood`) currently share one `package.blood` with `caps: [.Fs, .Stdio, .Env]`.
   If external Blood consumers need a strict `caps: []` library dependency, split the pure core from `jalur.cabi` and the CLI package.

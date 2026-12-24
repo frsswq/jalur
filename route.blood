@@ -770,8 +770,15 @@ pub fn route_all_edges(
     )
     let xs: Vec<i64> = grid.0
     let ys: Vec<i64> = grid.1
-    let scratch: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
-    let grid_idx: RouteGridIndex = RouteGridIndex.new(xs, ys, obstacles)
+    let state_budget: u64 = ResourceLimits {}.max_grid_states
+    let num_states: u64 = xs.len() * ys.len() * 5u64
+    let within_grid_budget: bool = num_states <= state_budget
+    let scratch: RouterScratch = RouterScratch.new(if within_grid_budget { num_states } else { 0u64 })
+    let grid_idx: RouteGridIndex = if within_grid_budget {
+        RouteGridIndex.new(xs, ys, obstacles)
+    } else {
+        RouteGridIndex.new([], [], [])
+    }
 
     let routed: Vec<RoutedEdge> = []
 
@@ -791,8 +798,10 @@ pub fn route_all_edges(
         let default_policy: RoutePolicy = RoutePolicy {}
         let s_stub_seg: Segment = Segment { a: start_pt, b: s_stub }
         let e_stub_seg: Segment = Segment { a: e_stub, b: end_pt }
-        let use_s_stub: bool = indexed_segment_allowed(grid_idx, xs, ys, s_stub_seg, start_pt, end_pt, default_policy)
-        let use_e_stub: bool = indexed_segment_allowed(grid_idx, xs, ys, e_stub_seg, start_pt, end_pt, default_policy)
+        let use_s_stub: bool = within_grid_budget
+            && indexed_segment_allowed(grid_idx, xs, ys, s_stub_seg, start_pt, end_pt, default_policy)
+        let use_e_stub: bool = within_grid_budget
+            && indexed_segment_allowed(grid_idx, xs, ys, e_stub_seg, start_pt, end_pt, default_policy)
 
         let inner_waypoints: Vec<Point> = [if use_s_stub { s_stub } else { start_pt }]
         for b in e.manual_bends {
@@ -809,17 +818,21 @@ pub fn route_all_edges(
         for w_idx in 0..(inner_waypoints.len() - 1u64) {
             let leg_src: Point = inner_waypoints[w_idx]
             let leg_dst: Point = inner_waypoints[w_idx + 1u64]
-            let leg_opt: Option<Vec<Point>> = route_leg_astar(
-                xs,
-                ys,
-                leg_src,
-                leg_dst,
-                grid_idx,
-                start_pt,
-                end_pt,
-                default_policy,
-                mut scratch,
-            )
+            let leg_opt: Option<Vec<Point>> = if within_grid_budget {
+                route_leg_astar(
+                    xs,
+                    ys,
+                    leg_src,
+                    leg_dst,
+                    grid_idx,
+                    start_pt,
+                    end_pt,
+                    default_policy,
+                    mut scratch,
+                )
+            } else {
+                .None
+            }
             let leg: Vec<Point> = match leg_opt {
                 .Some(p) => p,
                 .None => {

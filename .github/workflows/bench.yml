@@ -3,6 +3,9 @@ name: Benchmark
 on:
   workflow_dispatch:
 
+env:
+  BLOOD_VERSION: "0.0.22"
+
 jobs:
   benchmark:
     runs-on: ubuntu-latest
@@ -13,12 +16,12 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Clang, LLD, Graphviz, and Blood
+      - name: Install Clang, LLD, Graphviz, and pinned Blood toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld graphviz
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "${BLOOD_VERSION}"
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 

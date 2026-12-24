@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.22"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Clang, LLD, and pinned Blood toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "${BLOOD_VERSION}"
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify and build release artifacts
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood lint *.blood
+          blood test --engine vm --skip-tag native
+          blood test
+          blood build jalur.main --release -o ./jalur-linux-x86_64
+          blood build jalur --release --emit cdylib --emit-header jalur.h -o libjalur-linux-x86_64.so
+          blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+          node sdk/js/test.mjs
+          sha256sum jalur-linux-x86_64 libjalur-linux-x86_64.so jalur.h jalur.wasm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            jalur-linux-x86_64 \
+            libjalur-linux-x86_64.so \
+            jalur.h \
+            jalur.wasm \
+            SHA256SUMS.txt \
+            --generate-notes

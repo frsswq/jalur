@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/frsswq/jalur/schema/diagram-spec.schema.json",
+  "title": "jalur DiagramSpec",
+  "description": "Input specification for an ISO 5807:1985 cross-functional swimlane flowchart.",
+  "type": "object",
+  "required": ["title", "lanes", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "default": "1.0",
+      "description": "Schema version identifier."
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "direction": {
+      "type": "string",
+      "enum": ["Horizontal", "Vertical"],
+      "default": "Horizontal"
+    },
+    "crossing_style": {
+      "type": "string",
+      "enum": ["IsoStraight", "JumpHop"],
+      "default": "IsoStraight"
+    },
+    "config": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/LayoutConfig" }]
+    },
+    "theme": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/SvgTheme" }]
+    },
+    "metadata": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/DocumentMetadata" }]
+    },
+    "lanes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/LaneSpec" }
+    },
+    "nodes": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/NodeSpec" }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": { "$ref": "#/$defs/EdgeSpec" }
+    }
+  },
+  "$defs": {
+    "NodeKind": {
+      "type": "string",
+      "enum": [
+        "Start",
+        "End",
+        "Process",
+        "Decision",
+        "Document",
+        "Data",
+        "Subprocess",
+        "ManualOperation",
+        "Database",
+        "Connector",
+        "OffPageConnector",
+        "Annotation"
+      ]
+    },
+    "PortSide": {
+      "type": "string",
+      "enum": ["Top", "Right", "Bottom", "Left"]
+    },
+    "Point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" }
+      }
+    },
+    "LaneSpec": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "NodeSpec": {
+      "type": "object",
+      "required": ["id", "lane", "kind", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "lane": { "type": "integer", "minimum": 0 },
+        "kind": { "$ref": "#/$defs/NodeKind" },
+        "label": { "type": "string", "maxLength": 1024 },
+        "col": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "integer", "minimum": 0, "maximum": 512 }
+          ]
+        }
+      }
+    },
+    "EdgeSpec": {
+      "type": "object",
+      "required": ["id", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "from": { "type": "integer", "minimum": 0 },
+        "to": { "type": "integer", "minimum": 0 },
+        "label": { "type": "string", "default": "", "maxLength": 1024 },
+        "from_port": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/PortSide" }]
+        },
+        "to_port": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/PortSide" }]
+        },
+        "manual_bends": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/Point" },
+          "default": []
+        }
+      }
+    },
+    "LayoutConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cell_w": { "type": "integer", "default": 220 },
+        "cell_h": { "type": "integer", "default": 112 },
+        "node_w": { "type": "integer", "default": 144 },
+        "node_h": { "type": "integer", "default": 56 },
+        "lane_pad_x": { "type": "integer", "default": 40 },
+        "lane_pad_y": { "type": "integer", "default": 32 },
+        "header_w": { "type": "integer", "default": 148 },
+        "header_h": { "type": "integer", "default": 44 },
+        "track_gap": { "type": "integer", "default": 14 },
+        "margin": { "type": "integer", "default": 28 },
+        "title_h": { "type": "integer", "default": 48 }
+      }
+    },
+    "SvgTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["Light", "Dark", "Print"],
+          "default": "Light"
+        },
+        "font_family": {
+          "type": "string",
+          "default": "Inter, system-ui, sans-serif"
+        },
+        "background": { "type": ["string", "null"] },
+        "stroke": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "lane_header_fill": { "type": ["string", "null"] },
+        "lane_even_fill": { "type": ["string", "null"] },
+        "lane_odd_fill": { "type": ["string", "null"] }
+      }
+    },
+    "DocumentMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "document_id": { "type": "string", "default": "" },
+        "revision": { "type": "string", "default": "" },
+        "effective_date": { "type": "string", "default": "" },
+        "owner": { "type": "string", "default": "" },
+        "approver": { "type": "string", "default": "" },
+        "classification": { "type": "string", "default": "" }
+      }
+    }
+  }
+}

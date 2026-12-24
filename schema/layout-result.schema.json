@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/frsswq/jalur/schema/layout-result.schema.json",
+  "title": "jalur LayoutResult",
+  "description": "Deterministic swimlane layout geometry and routed orthogonal connector output.",
+  "type": "object",
+  "required": ["title", "width", "height", "lanes", "nodes", "edges"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "title": { "type": "string" },
+    "crossing_style": { "type": "string", "enum": ["IsoStraight", "JumpHop"] },
+    "theme": { "type": "object" },
+    "metadata": { "type": ["object", "null"] },
+    "width": { "type": "integer" },
+    "height": { "type": "integer" },
+    "lanes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "id", "title", "header", "content"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "header": { "$ref": "#/$defs/Rect" },
+          "content": { "$ref": "#/$defs/Rect" }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "id", "lane", "col", "kind", "label", "rect"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "id": { "type": "string" },
+          "lane": { "type": "integer", "minimum": 0 },
+          "col": { "type": "integer", "minimum": 0 },
+          "kind": { "type": "string" },
+          "label": { "type": "string" },
+          "rect": { "$ref": "#/$defs/Rect" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "id", "from", "to", "label", "from_port", "to_port", "start", "end", "points", "hops"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0 },
+          "id": { "type": "string" },
+          "from": { "type": "integer", "minimum": 0 },
+          "to": { "type": "integer", "minimum": 0 },
+          "label": { "type": "string" },
+          "kind": { "type": "string", "enum": ["Flow", "Annotation"] },
+          "from_kind": { "type": "string" },
+          "from_port": { "type": "string", "enum": ["Top", "Right", "Bottom", "Left"] },
+          "to_port": { "type": "string", "enum": ["Top", "Right", "Bottom", "Left"] },
+          "start": { "$ref": "#/$defs/Point" },
+          "end": { "$ref": "#/$defs/Point" },
+          "points": { "type": "array", "items": { "$ref": "#/$defs/Point" } },
+          "hops": { "type": "array", "items": { "$ref": "#/$defs/Point" } },
+          "used_fallback": { "type": "boolean" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "Point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" }
+      }
+    },
+    "Rect": {
+      "type": "object",
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "w": { "type": "integer" },
+        "h": { "type": "integer" }
+      }
+    }
+  }
+}

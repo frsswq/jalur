@@ -260,7 +260,109 @@ test "C-ABI and Wasm export buffer protocol handles sizing, round-trip, and bad 
     }
     assert has_inv
 
-    // Invalid JSON returns -1 cleanly.
+    // Invalid JSON returns -1 on layout/render, and structured ValidationReport JSON on check.
     let bad: Vec<u8> = std.bytes.of_str("{not json")
     assert jalur_layout_json(bad.view_of(), mut lbuf.slice_mut(0u64, 64u64)) == -1i32
+    let bad_chk_n: i32 = jalur_check_json(bad.view_of(), mut cbuf.slice_mut(0u64, 4096u64))
+    assert bad_chk_n > 0i32
+    let bad_chk_json: str = std.text.from_utf8_slice(cbuf.view_of()[0..bad_chk_n.to_u64()])?
+    let bad_chk_rep: ValidationReport = std.json.decode<ValidationReport>(bad_chk_json)?
+    assert !bad_chk_rep.valid
+    assert bad_chk_rep.issues.len() == 1u64
+    assert bad_chk_rep.issues[0].code == "invalid_json"
+}
+
+test "resource limits reject pathological column spans before layout allocation" {
+    let huge_col: DiagramSpec = DiagramSpec {
+        title: "DoS Column Bomb",
+        lanes: [LaneSpec { id: "l0", title: "Ops" }],
+        nodes: [
+            NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "Start", col: .Some(0u64) },
+            NodeSpec { id: "e", lane: 0u64, kind: NodeKind.End, label: "End", col: .Some(999999u64) },
+        ],
+        edges: [EdgeSpec { id: "e0", from: 0u64, to: 1u64 }],
+    }
+    let rep: ValidationReport = check_diagram(huge_col, LayoutConfig {})
+    assert !rep.valid
+    assert rep.issues.len() >= 1u64
+    assert rep.issues[0].code == "limit_col"
+
+    let raw: Vec<u8> = std.bytes.of_str(std.json.encode<DiagramSpec>(huge_col))
+    let out: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    assert jalur_layout_json(raw.view_of(), mut out.slice_mut(0u64, 4096u64)) == -1i32
+    let cn: i32 = jalur_check_json(raw.view_of(), mut out.slice_mut(0u64, 4096u64))
+    assert cn > 0i32
+    let cjson: str = std.text.from_utf8_slice(out.view_of()[0..cn.to_u64()])?
+    let crep: ValidationReport = std.json.decode<ValidationReport>(cjson)?
+    assert !crep.valid
+    assert crep.issues[0].code == "limit_col"
+}
+
+test "multi-line SOP labels wrap cleanly, expand node height, and render themes and QMS metadata" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Enterprise Vendor Onboarding",
+        theme: .Some(SvgTheme { preset: ThemePreset.Dark }),
+        metadata: .Some(DocumentMetadata {
+            document_id: "SOP-FIN-042",
+            revision: "3.2",
+            effective_date: "2026-01-15",
+            owner: "Procurement",
+            approver: "CFO",
+            classification: "Internal",
+        }),
+        lanes: [
+            LaneSpec { id: "proc", title: "Procurement Operations" },
+            LaneSpec { id: "risk", title: "Compliance & Risk" },
+        ],
+        nodes: [
+            NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "Receive Vendor Application", col: .Some(0u64) },
+            NodeSpec {
+                id: "screen",
+                lane: 1u64,
+                kind: NodeKind.Process,
+                label: "Verify Vendor Tax ID and Run Global Sanctions Screening Against OFAC Watchlist",
+                col: .Some(1u64),
+            },
+            NodeSpec { id: "e", lane: 1u64, kind: NodeKind.End, label: "Approve Vendor", col: .Some(2u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "e0", from: 0u64, to: 1u64, label: "Submit Dossier" },
+            EdgeSpec { id: "e1", from: 1u64, to: 2u64, label: "Cleared" },
+        ],
+    }
+    let report: ValidationReport = check_diagram(spec, LayoutConfig {})
+    assert report.valid
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    assert audit_layout_invariants(layout).is_empty()
+    // Long multi-line node label expands node height above default 56px.
+    assert layout.nodes[1].rect.h > 56i64
+
+    let svg: str = render_svg(layout)
+    assert svg.contains("role=\"img\"")
+    assert svg.contains("<title>Enterprise Vendor Onboarding</title>")
+    assert svg.contains("data-qms-metadata=\"true\"")
+    assert svg.contains("SOP-FIN-042")
+    assert svg.contains("<tspan ")
+    // Dark theme background.
+    assert svg.contains("fill=\"#0f172a\"")
+}
+
+test "CLI supports --version, --json check output, and --theme override" {
+    let ver: CliOutcome = dispatch_command(["--version"], .None)
+    assert ver.exit_code == 0u8
+    assert ver.stdout == "jalur ${JALUR_VERSION}\n"
+
+    let json_in: str = std.json.encode<DiagramSpec>(demo_sop_diagram())
+    let chk: CliOutcome = dispatch_command(["check", "--json", "-"], .Some(json_in.clone()))
+    assert chk.exit_code == 0u8
+    let rep: ValidationReport = std.json.decode<ValidationReport>(chk.stdout.trim())?
+    assert rep.valid
+
+    let print_demo: CliOutcome = dispatch_command(["demo", "--theme", "print"], .None)
+    assert print_demo.exit_code == 0u8
+    assert print_demo.stdout.contains("stroke=\"#000000\"")
+
+    let bad_theme: CliOutcome = dispatch_command(["demo", "--theme", "neon"], .None)
+    assert bad_theme.exit_code == 2u8
+    assert bad_theme.stderr.contains("unknown theme")
 }
