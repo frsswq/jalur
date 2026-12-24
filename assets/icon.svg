@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="jalur">
+  <title>jalur</title>
+  <rect width="512" height="512" fill="#E3142D"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" d="M320 40L382 102L320 164L258 102ZM288 190L352 190L352 432L208 432L208 476L120 400L208 324L208 368L288 368Z"/>
+</svg>
