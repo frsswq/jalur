@@ -92,6 +92,19 @@ Return values:
 - `< -1`: Output buffer was too small; allocate `-return_value` bytes and retry.
 - `-1`: Input was invalid UTF-8 or malformed `DiagramSpec` JSON.
 
+## Limitations and trade-offs
+
+- **Sequential edge routing**: `route_all_edges` routes connectors in input order on a static visibility grid using A* with bend and crossing penalties.
+  This guarantees deterministic output and fast execution, but earlier connectors can claim tracks that force later unrelated connectors onto detours.
+- **Fallback routing**: If a manual bend point lies inside an obstacle or no collision-free grid leg exists, the router falls back to a simple L-shaped polyline and sets `RoutedEdge.used_fallback = true`.
+  Use `check` or `jalur_check_json` to reject layouts with geometric invariant violations.
+- **Unseeded hash maps**: Structural validation uses `std.Map` and `std.Set` for deterministic iteration without requiring `std.sys.Random`.
+  If you process untrusted input diagrams in a multi-tenant service, bound input sizes at the caller or switch validation maps to `std.SecureMap`.
+- **Bounded formal editor model**: Exhaustive model checking and refinement in `editor_verify_tests.blood` prove invariants over bounded instances (`2` lanes, `2` nodes, `1`-step undo), while `DiagramEditor` tracks pinned bends per edge pair rather than explicit canvas coordinates.
+- **Single-package layout**: Core layout, C-ABI/Wasm exports (`ffi.blood`), and the CLI (`main.blood`) currently share one `package.blood` with `caps: [.Fs, .Stdio, .Env]`.
+  If external Blood consumers need a strict `caps: []` library dependency, split the pure core from `jalur.cabi` and the CLI package.
+- **Pre-alpha toolchain**: Built against Blood `0.0.22`; syntax, standard library signatures, and package manifests may change before Blood `1.0`.
+
 ## License
 
 MIT - see [LICENSE](LICENSE).

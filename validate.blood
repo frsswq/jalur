@@ -39,7 +39,7 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
             NodeKind.Start => start_indices.push(i),
             NodeKind.End => { has_end = true },
             NodeKind.Connector => {
-                let prev: u64 = connector_counts.lookup(nd.label) ?? 0u64
+                let prev: u64 = connector_counts.get_cloned(nd.label) ?? 0u64
                 connector_counts.insert(nd.label.clone(), prev + 1u64)
             }
             _ => {}
