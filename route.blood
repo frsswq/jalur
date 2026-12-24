@@ -166,34 +166,260 @@ pub fn simplify_polyline(pts: Vec<Point>, keep: Vec<Point>) -> Vec<Point> {
     out
 }
 
-/// Checks if a grid step segment is blocked by any obstacle interior or unrelated placed segment.
-/// Returns `.None` if blocked, or `.Some(extra_cost)` if allowed.
-pub fn step_penalty(
-    step: Segment,
-    obstacles: Vec<Rect>,
-    placed: Vec<PlacedSegment>,
+/// Precomputed spatial grid-edge index for `O(1)` obstacle and collinear-overlap checks
+/// during A* routing on `(xs, ys)`.
+pub struct RouteGridIndex {
+    pub w: u64,
+    pub h: u64,
+    /// `h_blocked[y * w + x]` is true when horizontal grid edge `(x -> x+1, y)` pierces an obstacle.
+    pub h_blocked: Vec<bool>,
+    /// `v_blocked[y * w + x]` is true when vertical grid edge `(x, y -> y+1)` pierces an obstacle.
+    pub v_blocked: Vec<bool>,
+    /// Head index into `occ_edge`/`occ_next` for each unit horizontal grid edge (`-1` = empty).
+    pub h_occ_head: Vec<i64>,
+    /// Head index into `occ_edge`/`occ_next` for each unit vertical grid edge (`-1` = empty).
+    pub v_occ_head: Vec<i64>,
+    /// Flat linked-list nodes storing the edge ID occupying a unit grid edge.
+    pub occ_edge: Vec<u64>,
+    pub occ_next: Vec<i64>,
+    /// Endpoints per recorded edge ID for shared-endpoint trunk merging.
+    pub edge_starts: Vec<Point>,
+    pub edge_ends: Vec<Point>,
+    /// Fallback list for any placed segments not aligned to `(xs, ys)` grid lines.
+    pub offgrid_placed: Vec<PlacedSegment>,
+}
+
+/// First index `i` in sorted `vals` with `vals[i] >= target` (or `vals.len()`).
+priv fn lower_bound(vals: Vec<i64>, target: i64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = vals.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if vals[mid] < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// First index `i` in sorted `vals` with `vals[i] > target` (or `vals.len()`).
+priv fn upper_bound(vals: Vec<i64>, target: i64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = vals.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if vals[mid] <= target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Builds a `RouteGridIndex` from sorted visibility grid lines `(xs, ys)` and `obstacles`.
+pub fn RouteGridIndex.new(xs: Vec<i64>, ys: Vec<i64>, obstacles: Vec<Rect>) -> RouteGridIndex {
+    let w: u64 = xs.len()
+    let h: u64 = ys.len()
+    let total: u64 = w * h
+    let h_blocked: Vec<bool> = Vec.filled<bool>(total, false)
+    let v_blocked: Vec<bool> = Vec.filled<bool>(total, false)
+
+    for r in obstacles {
+        let rx0: i64 = r.x
+        let rx1: i64 = r.x + r.w
+        let ry0: i64 = r.y
+        let ry1: i64 = r.y + r.h
+        if rx1 <= rx0 || ry1 <= ry0 { continue }
+
+        // Mark horizontal unit edges `(x -> x+1, y)` piercing `r`'s strict interior:
+        // `ys[y] > ry0 && ys[y] < ry1 && xs[x] < rx1 && xs[x+1] > rx0`.
+        if w >= 2u64 && h >= 1u64 {
+            let y_lo: u64 = upper_bound(ys, ry0)
+            let y_hi: u64 = lower_bound(ys, ry1)
+            let x_after_lo: u64 = upper_bound(xs, rx0)
+            let x_lo: u64 = if x_after_lo > 0u64 { x_after_lo - 1u64 } else { 0u64 }
+            let x_hi_raw: u64 = lower_bound(xs, rx1)
+            let x_hi: u64 = if x_hi_raw < w - 1u64 { x_hi_raw } else { w - 1u64 }
+            for y in y_lo..y_hi {
+                let row_off: u64 = y * w
+                for x in x_lo..x_hi {
+                    if xs[x] < rx1 && xs[x + 1u64] > rx0 {
+                        h_blocked[row_off + x] = true
+                    }
+                }
+            }
+        }
+
+        // Mark vertical unit edges `(x, y -> y+1)` piercing `r`'s strict interior:
+        // `xs[x] > rx0 && xs[x] < rx1 && ys[y] < ry1 && ys[y+1] > ry0`.
+        if w >= 1u64 && h >= 2u64 {
+            let x_lo: u64 = upper_bound(xs, rx0)
+            let x_hi: u64 = lower_bound(xs, rx1)
+            let y_after_lo: u64 = upper_bound(ys, ry0)
+            let y_lo: u64 = if y_after_lo > 0u64 { y_after_lo - 1u64 } else { 0u64 }
+            let y_hi_raw: u64 = lower_bound(ys, ry1)
+            let y_hi: u64 = if y_hi_raw < h - 1u64 { y_hi_raw } else { h - 1u64 }
+            for y in y_lo..y_hi {
+                if ys[y] < ry1 && ys[y + 1u64] > ry0 {
+                    let row_off: u64 = y * w
+                    for x in x_lo..x_hi {
+                        v_blocked[row_off + x] = true
+                    }
+                }
+            }
+        }
+    }
+
+    RouteGridIndex {
+        w,
+        h,
+        h_blocked,
+        v_blocked,
+        h_occ_head: Vec.filled<i64>(total, -1i64),
+        v_occ_head: Vec.filled<i64>(total, -1i64),
+        occ_edge: Vec.with_capacity<u64>(512u64),
+        occ_next: Vec.with_capacity<i64>(512u64),
+        edge_starts: Vec.with_capacity<Point>(128u64),
+        edge_ends: Vec.with_capacity<Point>(128u64),
+        offgrid_placed: [],
+    }
+}
+
+/// Registers an edge's routed orthogonal segments into the spatial grid-edge occupancy index.
+pub fn RouteGridIndex.record_edge(
+    mut grid: RouteGridIndex,
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    pts: Vec<Point>,
+    edge_start: Point,
+    edge_end: Point,
+) {
+    let eid: u64 = grid.edge_starts.len()
+    grid.edge_starts.push(edge_start)
+    grid.edge_ends.push(edge_end)
+    if pts.len() < 2u64 { return }
+
+    let w: u64 = grid.w
+    let h: u64 = grid.h
+
+    for s_idx in 0..(pts.len() - 1u64) {
+        let seg: Segment = Segment { a: pts[s_idx], b: pts[s_idx + 1u64] }
+        if seg.is_horizontal() {
+            let .Some(yi) = find_coord(ys, seg.a.y) else {
+                grid.offgrid_placed.push(PlacedSegment { seg, edge_start, edge_end })
+                continue
+            }
+            let x0_v: i64 = min_i64(seg.a.x, seg.b.x)
+            let x1_v: i64 = max_i64(seg.a.x, seg.b.x)
+            if w >= 2u64 {
+                let x_after: u64 = upper_bound(xs, x0_v)
+                let x_lo: u64 = if x_after > 0u64 { x_after - 1u64 } else { 0u64 }
+                let x_hi_raw: u64 = lower_bound(xs, x1_v)
+                let x_hi: u64 = if x_hi_raw < w - 1u64 { x_hi_raw } else { w - 1u64 }
+                let row_off: u64 = yi * w
+                for x in x_lo..x_hi {
+                    if xs[x] < x1_v && xs[x + 1u64] > x0_v {
+                        let cell: u64 = row_off + x
+                        let node_idx: i64 = grid.occ_edge.len().to_i64()
+                        grid.occ_edge.push(eid)
+                        grid.occ_next.push(grid.h_occ_head[cell])
+                        grid.h_occ_head[cell] = node_idx
+                    }
+                }
+            }
+        } else if seg.is_vertical() {
+            let .Some(xi) = find_coord(xs, seg.a.x) else {
+                grid.offgrid_placed.push(PlacedSegment { seg, edge_start, edge_end })
+                continue
+            }
+            let y0_v: i64 = min_i64(seg.a.y, seg.b.y)
+            let y1_v: i64 = max_i64(seg.a.y, seg.b.y)
+            if h >= 2u64 {
+                let y_after: u64 = upper_bound(ys, y0_v)
+                let y_lo: u64 = if y_after > 0u64 { y_after - 1u64 } else { 0u64 }
+                let y_hi_raw: u64 = lower_bound(ys, y1_v)
+                let y_hi: u64 = if y_hi_raw < h - 1u64 { y_hi_raw } else { h - 1u64 }
+                for y in y_lo..y_hi {
+                    if ys[y] < y1_v && ys[y + 1u64] > y0_v {
+                        let cell: u64 = y * w + xi
+                        let node_idx: i64 = grid.occ_edge.len().to_i64()
+                        grid.occ_edge.push(eid)
+                        grid.occ_next.push(grid.v_occ_head[cell])
+                        grid.v_occ_head[cell] = node_idx
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks whether unit grid edge `cell` with occupancy list `head` allows an edge with
+/// endpoints `(edge_start, edge_end)` under `policy`.
+priv fn occ_list_allows(
+    grid: RouteGridIndex,
+    head: i64,
+    edge_start: Point,
+    edge_end: Point,
+    policy: RoutePolicy,
+) -> bool {
+    let cur: i64 = head
+    while cur >= 0i64 {
+        let idx: u64 = cur.to_u64()
+        let other_id: u64 = grid.occ_edge[idx]
+        if !policy.allow_shared_merge
+            || !edges_share_endpoint(
+                edge_start,
+                edge_end,
+                grid.edge_starts[other_id],
+                grid.edge_ends[other_id],
+            )
+        {
+            return false
+        }
+        cur = grid.occ_next[idx]
+    }
+    true
+}
+
+/// `O(1)` amortized step penalty for a single unit grid edge using `RouteGridIndex`.
+priv fn indexed_unit_step_penalty(
+    grid: RouteGridIndex,
+    is_horiz: bool,
+    edge_cell: u64,
+    cur_pt: Point,
+    next_pt: Point,
     edge_start: Point,
     edge_end: Point,
     policy: RoutePolicy,
 ) -> Option<i64> {
     if policy.avoid_obstacles {
-        for r in obstacles {
-            if step.pierces_rect_interior(r) {
-                return .None
-            }
+        let blocked: bool = if is_horiz { grid.h_blocked[edge_cell] } else { grid.v_blocked[edge_cell] }
+        if blocked {
+            return .None
         }
     }
 
+    let head: i64 = if is_horiz { grid.h_occ_head[edge_cell] } else { grid.v_occ_head[edge_cell] }
+    if head >= 0i64 && !occ_list_allows(grid, head, edge_start, edge_end, policy) {
+        return .None
+    }
+
+    if grid.offgrid_placed.is_empty() {
+        return .Some(0i64)
+    }
+
+    let seg: Segment = Segment { a: cur_pt, b: next_pt }
     let extra: i64 = 0i64
-    for ps in placed {
+    for ps in grid.offgrid_placed {
         let shared: bool = policy.allow_shared_merge
             && edges_share_endpoint(edge_start, edge_end, ps.edge_start, ps.edge_end)
-        if step.collinear_overlap_strict(ps.seg) {
-            if !shared {
-                return .None
-            }
+        if seg.collinear_overlap_strict(ps.seg) {
+            if !shared { return .None }
         } else if !shared {
-            if step.proper_cross_point(ps.seg) is .Some(_) {
+            if seg.proper_cross_point(ps.seg) is .Some(_) {
                 extra += CROSS_COST
             }
         }
@@ -201,14 +427,53 @@ pub fn step_penalty(
     .Some(extra)
 }
 
-/// Routes one leg from `src` to `dst` on the visibility grid `(xs, ys)` using A* with turn penalty.
+/// Checks whether a grid-aligned orthogonal segment (such as a port stub) is allowed by `grid`.
+priv fn indexed_segment_allowed(
+    grid: RouteGridIndex,
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    seg: Segment,
+    edge_start: Point,
+    edge_end: Point,
+    policy: RoutePolicy,
+) -> bool {
+    if seg.is_horizontal() {
+        let .Some(yi) = find_coord(ys, seg.a.y) else { return false }
+        let .Some(x0) = find_coord(xs, min_i64(seg.a.x, seg.b.x)) else { return false }
+        let .Some(x1) = find_coord(xs, max_i64(seg.a.x, seg.b.x)) else { return false }
+        let row_off: u64 = yi * grid.w
+        for x in x0..x1 {
+            let pa: Point = Point { x: xs[x], y: ys[yi] }
+            let pb: Point = Point { x: xs[x + 1u64], y: ys[yi] }
+            if !(indexed_unit_step_penalty(grid, true, row_off + x, pa, pb, edge_start, edge_end, policy) is .Some(_)) {
+                return false
+            }
+        }
+        true
+    } else if seg.is_vertical() {
+        let .Some(xi) = find_coord(xs, seg.a.x) else { return false }
+        let .Some(y0) = find_coord(ys, min_i64(seg.a.y, seg.b.y)) else { return false }
+        let .Some(y1) = find_coord(ys, max_i64(seg.a.y, seg.b.y)) else { return false }
+        for y in y0..y1 {
+            let pa: Point = Point { x: xs[xi], y: ys[y] }
+            let pb: Point = Point { x: xs[xi], y: ys[y + 1u64] }
+            if !(indexed_unit_step_penalty(grid, false, y * grid.w + xi, pa, pb, edge_start, edge_end, policy) is .Some(_)) {
+                return false
+            }
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Routes one leg from `src` to `dst` on `(xs, ys)` using A* with turn penalty and `RouteGridIndex`.
 pub fn route_leg_astar(
     xs: Vec<i64>,
     ys: Vec<i64>,
     src: Point,
     dst: Point,
-    obstacles: Vec<Rect>,
-    placed: Vec<PlacedSegment>,
+    grid: RouteGridIndex,
     edge_start: Point,
     edge_end: Point,
     policy: RoutePolicy,
@@ -241,6 +506,8 @@ pub fn route_leg_astar(
     })
 
     let goal_state: Option<u64> = .None
+    let dst_x: i64 = dst.x
+    let dst_y: i64 = dst.y
 
     while true {
         let .Some(cur) = heap_pop(mut scratch.heap) else { break }
@@ -256,10 +523,21 @@ pub fn route_leg_astar(
             break
         }
 
-        let cur_pt: Point = Point { x: xs[cx], y: ys[cy] }
+        let cur_x: i64 = xs[cx]
+        let cur_y: i64 = ys[cy]
+        let cur_pt: Point = Point { x: cur_x, y: cur_y }
 
         // Expand 4 orthogonal neighbors: 0=Right, 1=Left, 2=Down, 3=Up.
         for ndir in 0..4u64 {
+            // Immediate 180-degree reversal adds positive step length + turn cost and can never improve g.
+            if (dir == 0u64 && ndir == 1u64)
+                || (dir == 1u64 && ndir == 0u64)
+                || (dir == 2u64 && ndir == 3u64)
+                || (dir == 3u64 && ndir == 2u64)
+            {
+                continue
+            }
+
             let valid_nb: bool = match ndir {
                 0u64 => cx + 1u64 < w,
                 1u64 => cx > 0u64,
@@ -279,19 +557,37 @@ pub fn route_leg_astar(
                 _ => cy,
             }
 
-            let next_pt: Point = Point { x: xs[nx], y: ys[ny] }
-            let seg: Segment = Segment { a: cur_pt, b: next_pt }
-            let .Some(extra) = step_penalty(
-                seg,
-                obstacles,
-                placed,
+            let is_horiz: bool = ndir < 2u64
+            let edge_cell: u64 = if is_horiz {
+                let ex: u64 = if cx < nx { cx } else { nx }
+                cy * w + ex
+            } else {
+                let ey: u64 = if cy < ny { cy } else { ny }
+                ey * w + cx
+            }
+
+            let next_x: i64 = xs[nx]
+            let next_y: i64 = ys[ny]
+            let next_pt: Point = Point { x: next_x, y: next_y }
+            let .Some(extra) = indexed_unit_step_penalty(
+                grid,
+                is_horiz,
+                edge_cell,
+                cur_pt,
+                next_pt,
                 edge_start,
                 edge_end,
                 policy,
             ) else { continue }
 
+            let step_len: i64 = match ndir {
+                0u64 => next_x - cur_x,
+                1u64 => cur_x - next_x,
+                2u64 => next_y - cur_y,
+                _ => cur_y - next_y,
+            }
             let turn: i64 = if dir == 4u64 || dir == ndir { 0i64 } else { BEND_COST }
-            let ng: i64 = cur.g + manhattan(cur_pt, next_pt) + turn + extra
+            let ng: i64 = cur.g + step_len + turn + extra
             let nstate: u64 = (ny * w + nx) * stride + ndir
 
             let better: bool = scratch.seen_gen[nstate] != gen || ng < scratch.g_cost[nstate]
@@ -299,7 +595,7 @@ pub fn route_leg_astar(
                 scratch.seen_gen[nstate] = gen
                 scratch.g_cost[nstate] = ng
                 scratch.parent[nstate] = cur.state
-                let h_est: i64 = manhattan(next_pt, dst)
+                let h_est: i64 = abs_i64(next_x - dst_x) + abs_i64(next_y - dst_y)
                 heap_push(mut scratch.heap, HeapEntry {
                     f: ng + h_est,
                     g: ng,
@@ -475,8 +771,8 @@ pub fn route_all_edges(
     let xs: Vec<i64> = grid.0
     let ys: Vec<i64> = grid.1
     let scratch: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
+    let grid_idx: RouteGridIndex = RouteGridIndex.new(xs, ys, obstacles)
 
-    let placed: Vec<PlacedSegment> = []
     let routed: Vec<RoutedEdge> = []
 
     for i in 0..edges.len() {
@@ -495,8 +791,8 @@ pub fn route_all_edges(
         let default_policy: RoutePolicy = RoutePolicy {}
         let s_stub_seg: Segment = Segment { a: start_pt, b: s_stub }
         let e_stub_seg: Segment = Segment { a: e_stub, b: end_pt }
-        let use_s_stub: bool = step_penalty(s_stub_seg, obstacles, placed, start_pt, end_pt, default_policy) is .Some(_)
-        let use_e_stub: bool = step_penalty(e_stub_seg, obstacles, placed, start_pt, end_pt, default_policy) is .Some(_)
+        let use_s_stub: bool = indexed_segment_allowed(grid_idx, xs, ys, s_stub_seg, start_pt, end_pt, default_policy)
+        let use_e_stub: bool = indexed_segment_allowed(grid_idx, xs, ys, e_stub_seg, start_pt, end_pt, default_policy)
 
         let inner_waypoints: Vec<Point> = [if use_s_stub { s_stub } else { start_pt }]
         for b in e.manual_bends {
@@ -518,8 +814,7 @@ pub fn route_all_edges(
                 ys,
                 leg_src,
                 leg_dst,
-                obstacles,
-                placed,
+                grid_idx,
                 start_pt,
                 end_pt,
                 default_policy,
@@ -548,18 +843,7 @@ pub fn route_all_edges(
 
         let clean_pts: Vec<Point> = simplify_polyline(full_pts, e.manual_bends)
 
-        if clean_pts.len() >= 2u64 {
-            for s_idx in 0..(clean_pts.len() - 1u64) {
-                let seg: Segment = Segment { a: clean_pts[s_idx], b: clean_pts[s_idx + 1u64] }
-                if seg.is_orthogonal() {
-                    placed.push(PlacedSegment {
-                        seg,
-                        edge_start: start_pt,
-                        edge_end: end_pt,
-                    })
-                }
-            }
-        }
+        grid_idx.record_edge(xs, ys, clean_pts, start_pt, end_pt)
 
         let edge_kind: EdgeKind = if nodes[e.from].kind is .Annotation || nodes[e.to].kind is .Annotation {
             EdgeKind.Annotation

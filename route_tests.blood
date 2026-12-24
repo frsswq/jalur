@@ -258,8 +258,43 @@ priv fn find_coord_oracle(xs: Vec<i64>, target: i64) -> Option<u64> {
     .None
 }
 
+/// Brute-force reference step penalty scanning every obstacle and placed segment directly,
+/// independent of `RouteGridIndex`, for differential verification.
+priv fn step_penalty_oracle(
+    step: Segment,
+    obstacles: Vec<Rect>,
+    placed: Vec<PlacedSegment>,
+    edge_start: Point,
+    edge_end: Point,
+    policy: RoutePolicy,
+) -> Option<i64> {
+    if policy.avoid_obstacles {
+        for r in obstacles {
+            if step.pierces_rect_interior(r) {
+                return .None
+            }
+        }
+    }
+
+    let extra: i64 = 0i64
+    for ps in placed {
+        let shared: bool = policy.allow_shared_merge
+            && edges_share_endpoint(edge_start, edge_end, ps.edge_start, ps.edge_end)
+        if step.collinear_overlap_strict(ps.seg) {
+            if !shared {
+                return .None
+            }
+        } else if !shared {
+            if step.proper_cross_point(ps.seg) is .Some(_) {
+                extra += CROSS_COST
+            }
+        }
+    }
+    .Some(extra)
+}
+
 /// Simple exhaustive Dijkstra reference oracle on a small grid (no heuristic, linear scan)
-/// for differential verification against `route_leg_astar`.
+/// for differential verification against `route_leg_astar` + `RouteGridIndex`.
 priv fn route_leg_oracle_cost(
     xs: Vec<i64>,
     ys: Vec<i64>,
@@ -328,7 +363,7 @@ priv fn route_leg_oracle_cost(
             }
             let next_pt: Point = Point { x: xs[nx], y: ys[ny] }
             let seg: Segment = Segment { a: cur_pt, b: next_pt }
-            let .Some(extra) = step_penalty(seg, obstacles, placed, edge_start, edge_end, RoutePolicy {}) else {
+            let .Some(extra) = step_penalty_oracle(seg, obstacles, placed, edge_start, edge_end, RoutePolicy {}) else {
                 continue
             }
             let turn: i64 = if dir == 4u64 || dir == ndir { 0i64 } else { BEND_COST }
@@ -393,11 +428,12 @@ pub struct GridCase {
     pub blocker_seg: Option<PlacedSegment>,
 }
 
-/// Differential test: proves our binary-heap A* router finds the exact same optimal cost
-/// as an exhaustive brute-force Dijkstra oracle across random grids, obstacles, and placed segments.
+/// Differential test: proves our indexed `RouteGridIndex` + binary-heap A* router finds
+/// the exact same optimal cost as an exhaustive brute-force Dijkstra oracle across random
+/// grids, obstacles, horizontal/vertical placed segments, and shared/unshared endpoints.
 test "differential: A* router matches exhaustive Dijkstra oracle cost" {
     verify.compare<GridCase, Option<i64>>(
-        .{ name: "astar_vs_oracle", seed: 108u64, trials: 48u64, shrink_replays: 128u64 },
+        .{ name: "astar_vs_oracle", seed: 108u64, trials: 64u64, shrink_replays: 128u64 },
         { mut t =>
             let w: u64 = t.uint_span(4u64, 6u64)
             let h: u64 = t.uint_span(4u64, 6u64)
@@ -413,14 +449,30 @@ test "differential: A* router matches exhaustive Dijkstra oracle cost" {
                 .None
             }
             let blk: Option<PlacedSegment> = if t.bool() {
-                let by: i64 = (t.pick(h) * 20u64).to_i64()
-                let bx0: i64 = (t.pick(w - 1u64) * 20u64).to_i64()
-                let bx1: i64 = bx0 + 20i64
-                .Some(PlacedSegment {
-                    seg: Segment { a: Point { x: bx0, y: by }, b: Point { x: bx1, y: by } },
-                    edge_start: Point { x: -100i64, y: -100i64 },
-                    edge_end: Point { x: -200i64, y: -200i64 },
-                })
+                let shared_ep: Point = if t.bool() {
+                    Point { x: (tx * 20u64).to_i64(), y: (ty * 20u64).to_i64() }
+                } else {
+                    Point { x: -200i64, y: -200i64 }
+                }
+                if t.bool() {
+                    let by: i64 = (t.pick(h) * 20u64).to_i64()
+                    let bx0: i64 = (t.pick(w - 1u64) * 20u64).to_i64()
+                    let bx1: i64 = bx0 + 20i64
+                    .Some(PlacedSegment {
+                        seg: Segment { a: Point { x: bx0, y: by }, b: Point { x: bx1, y: by } },
+                        edge_start: Point { x: -100i64, y: -100i64 },
+                        edge_end: shared_ep,
+                    })
+                } else {
+                    let bx: i64 = (t.pick(w) * 20u64).to_i64()
+                    let by0: i64 = (t.pick(h - 1u64) * 20u64).to_i64()
+                    let by1: i64 = by0 + 20i64
+                    .Some(PlacedSegment {
+                        seg: Segment { a: Point { x: bx, y: by0 }, b: Point { x: bx, y: by1 } },
+                        edge_start: Point { x: -100i64, y: -100i64 },
+                        edge_end: shared_ep,
+                    })
+                }
             } else {
                 .None
             }
@@ -441,8 +493,12 @@ test "differential: A* router matches exhaustive Dijkstra oracle cost" {
                 .Some(p) => [p],
                 .None => [],
             }
+            let grid: RouteGridIndex = RouteGridIndex.new(xs, ys, obstacles)
+            for p in placed {
+                grid.record_edge(xs, ys, [p.seg.a, p.seg.b], p.edge_start, p.edge_end)
+            }
             let scratch: RouterScratch = RouterScratch.new(c.w * c.h * 5u64)
-            match route_leg_astar(xs, ys, src, dst, obstacles, placed, src, dst, RoutePolicy {}, mut scratch) {
+            match route_leg_astar(xs, ys, src, dst, grid, src, dst, RoutePolicy {}, mut scratch) {
                 .Some(pts) => .Some(polyline_cost(pts, placed, src, dst)),
                 .None => .None,
             }
@@ -479,8 +535,9 @@ test "mutation gate: router invariants catch planted obstacle and trunk bugs" {
     // Mutant 1: disable obstacle avoidance; check that our invariant catches interior piercing.
     let mutant_obs_proof: verify.Proof<()> = verify.check(.{ name: "obs_gate", seed: 1u64, trials: 4u64 }) { mut t =>
         let _ = t.pick(1u64)
+        let grid: RouteGridIndex = RouteGridIndex.new(xs, ys, obs)
         let sc: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
-        let .Some(pts) = route_leg_astar(xs, ys, src, dst, obs, [], src, dst, RoutePolicy { avoid_obstacles: false }, mut sc) else {
+        let .Some(pts) = route_leg_astar(xs, ys, src, dst, grid, src, dst, RoutePolicy { avoid_obstacles: false }, mut sc) else {
             return false
         }
         let ok: bool = true
@@ -500,10 +557,12 @@ test "mutation gate: router invariants catch planted obstacle and trunk bugs" {
     }
     let mutant_trunk_proof: verify.Proof<()> = verify.check(.{ name: "trunk_gate", seed: 1u64, trials: 4u64 }) { mut t =>
         let _ = t.pick(1u64)
+        let grid: RouteGridIndex = RouteGridIndex.new(xs, ys, [])
+        grid.record_edge(xs, ys, [trunk_seg.seg.a, trunk_seg.seg.b], trunk_seg.edge_start, trunk_seg.edge_end)
         let sc: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
         let s2: Point = Point { x: 20i64, y: 20i64 }
         let d2: Point = Point { x: 40i64, y: 40i64 }
-        let .Some(pts) = route_leg_astar(xs, ys, s2, d2, [], [trunk_seg], s2, d2, RoutePolicy { allow_shared_merge: false }, mut sc) else {
+        let .Some(pts) = route_leg_astar(xs, ys, s2, d2, grid, s2, d2, RoutePolicy { allow_shared_merge: false }, mut sc) else {
             return false
         }
         // Without trunk merging, entering (40,40) along x=40 is blocked, forcing a longer path.
