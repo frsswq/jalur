@@ -1,0 +1,578 @@
+namespace jalur
+
+/// Turn penalty in grid units so the router prefers clean minimal-bend paths.
+pub const BEND_COST: i64 = 120i64
+
+/// Crossing penalty for crossing an unrelated routed connector perpendicularly.
+pub const CROSS_COST: i64 = 80i64
+
+/// Routing rules controlling obstacle avoidance and shared-endpoint trunk merging.
+@derive(Copy, Eq, Show)
+pub struct RoutePolicy {
+    pub allow_shared_merge: bool = true,
+    pub avoid_obstacles: bool = true,
+}
+
+/// One already-routed segment tagged with its edge's endpoints for trunk-merging checks.
+@derive(Copy, Eq, Show)
+pub struct PlacedSegment {
+    pub seg: Segment,
+    pub edge_start: Point,
+    pub edge_end: Point,
+}
+
+/// Binary min-heap entry for A* search.
+@derive(Copy, Eq)
+priv struct HeapEntry {
+    pub f: i64,
+    pub g: i64,
+    pub state: u64,
+}
+
+/// Reusable generation-stamped buffers for zero-reallocation A* searches across edges.
+pub struct RouterScratch {
+    pub g_cost: Vec<i64>,
+    pub parent: Vec<u64>,
+    pub seen_gen: Vec<u64>,
+    pub cur_gen: u64,
+    pub heap: Vec<HeapEntry>,
+}
+
+/// Allocates a fresh scratch workspace sized for `num_states` search states.
+pub fn RouterScratch.new(num_states: u64) -> RouterScratch {
+    RouterScratch {
+        g_cost: Vec.filled<i64>(num_states, 0i64),
+        parent: Vec.filled<u64>(num_states, 0u64),
+        seen_gen: Vec.filled<u64>(num_states, 0u64),
+        cur_gen: 0u64,
+        heap: Vec.with_capacity<HeapEntry>(256u64),
+    }
+}
+
+/// Advances the generation counter and clears the open heap without freeing storage.
+pub fn RouterScratch.reset(mut sc: RouterScratch, num_states: u64) {
+    if sc.g_cost.len() < num_states {
+        sc.g_cost = Vec.filled<i64>(num_states, 0i64)
+        sc.parent = Vec.filled<u64>(num_states, 0u64)
+        sc.seen_gen = Vec.filled<u64>(num_states, 0u64)
+        sc.cur_gen = 1u64
+    } else {
+        sc.cur_gen += 1u64
+    }
+    sc.heap.clear()
+}
+
+priv fn heap_push(mut h: Vec<HeapEntry>, item: HeapEntry) {
+    h.push(item)
+    let i: u64 = h.len() - 1u64
+    while i > 0u64 {
+        let p: u64 = (i - 1u64) / 2u64
+        if h[i].f < h[p].f || (h[i].f == h[p].f && h[i].g < h[p].g) {
+            let tmp: HeapEntry = h[p]
+            h[p] = h[i]
+            h[i] = tmp
+            i = p
+        } else {
+            break
+        }
+    }
+}
+
+priv fn heap_pop(mut h: Vec<HeapEntry>) -> Option<HeapEntry> {
+    if h.is_empty() { return .None }
+    let top: HeapEntry = h[0]
+    let last_idx: u64 = h.len() - 1u64
+    if last_idx == 0u64 {
+        let _ = h.pop() catch { NotFound { .. } => top }
+        return .Some(top)
+    }
+    let tail: HeapEntry = h.pop() catch { NotFound { .. } => top }
+    h[0] = tail
+    let n: u64 = h.len()
+    let i: u64 = 0u64
+    while true {
+        let left: u64 = 2u64 * i + 1u64
+        let right: u64 = left + 1u64
+        let best: u64 = i
+        if left < n && (h[left].f < h[best].f || (h[left].f == h[best].f && h[left].g < h[best].g)) {
+            best = left
+        }
+        if right < n && (h[right].f < h[best].f || (h[right].f == h[best].f && h[right].g < h[best].g)) {
+            best = right
+        }
+        if best == i { break }
+        let tmp: HeapEntry = h[i]
+        h[i] = h[best]
+        h[best] = tmp
+        i = best
+    }
+    .Some(top)
+}
+
+/// Inserts a coordinate into a vector and later deduplicates via sort + dedup.
+priv fn sort_unique(mut vals: Vec<i64>) -> Vec<i64> {
+    vals.sort()
+    let out: Vec<i64> = []
+    for v in vals {
+        if out.is_empty() || out[out.len() - 1u64] != v {
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// Binary searches for `target` in sorted `xs`.
+priv fn find_coord(xs: Vec<i64>, target: i64) -> Option<u64> {
+    let lo: u64 = 0u64
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if xs[mid] == target {
+            return .Some(mid)
+        } else if xs[mid] < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Collapses consecutive duplicate points and redundant collinear middle points.
+/// Preserves exact endpoints and every point present in `keep`.
+pub fn simplify_polyline(pts: Vec<Point>, keep: Vec<Point>) -> Vec<Point> {
+    if pts.len() <= 2u64 { return pts.clone() }
+    let dedup: Vec<Point> = []
+    for p in pts {
+        if dedup.is_empty() || dedup[dedup.len() - 1u64] != p {
+            dedup.push(p)
+        }
+    }
+    if dedup.len() <= 2u64 { return dedup }
+
+    let out: Vec<Point> = [dedup[0]]
+    for i in 1..(dedup.len() - 1u64) {
+        let prev: Point = out[out.len() - 1u64]
+        let cur: Point = dedup[i]
+        let next: Point = dedup[i + 1u64]
+        let pinned: bool = keep.contains(cur)
+        let same_x: bool = prev.x == cur.x && cur.x == next.x
+        let same_y: bool = prev.y == cur.y && cur.y == next.y
+        if pinned || (!same_x && !same_y) {
+            out.push(cur)
+        }
+    }
+    out.push(dedup[dedup.len() - 1u64])
+    out
+}
+
+/// Checks if a grid step segment is blocked by any obstacle interior or unrelated placed segment.
+/// Returns `.None` if blocked, or `.Some(extra_cost)` if allowed.
+pub fn step_penalty(
+    step: Segment,
+    obstacles: Vec<Rect>,
+    placed: Vec<PlacedSegment>,
+    edge_start: Point,
+    edge_end: Point,
+    policy: RoutePolicy,
+) -> Option<i64> {
+    if policy.avoid_obstacles {
+        for r in obstacles {
+            if step.pierces_rect_interior(r) {
+                return .None
+            }
+        }
+    }
+
+    let extra: i64 = 0i64
+    for ps in placed {
+        let shared: bool = policy.allow_shared_merge
+            && edges_share_endpoint(edge_start, edge_end, ps.edge_start, ps.edge_end)
+        if step.collinear_overlap_strict(ps.seg) {
+            if !shared {
+                return .None
+            }
+        } else if !shared {
+            if step.proper_cross_point(ps.seg) is .Some(_) {
+                extra += CROSS_COST
+            }
+        }
+    }
+    .Some(extra)
+}
+
+/// Routes one leg from `src` to `dst` on the visibility grid `(xs, ys)` using A* with turn penalty.
+pub fn route_leg_astar(
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    src: Point,
+    dst: Point,
+    obstacles: Vec<Rect>,
+    placed: Vec<PlacedSegment>,
+    edge_start: Point,
+    edge_end: Point,
+    policy: RoutePolicy,
+    mut scratch: RouterScratch,
+) -> Option<Vec<Point>> {
+    if src == dst {
+        return .Some([src])
+    }
+    let .Some(sx) = find_coord(xs, src.x) else { return .None }
+    let .Some(sy) = find_coord(ys, src.y) else { return .None }
+    let .Some(tx) = find_coord(xs, dst.x) else { return .None }
+    let .Some(ty) = find_coord(ys, dst.y) else { return .None }
+
+    let w: u64 = xs.len()
+    let h: u64 = ys.len()
+    // 5 direction slots per grid node: 0=Right, 1=Left, 2=Down, 3=Up, 4=Start.
+    let stride: u64 = 5u64
+    let num_states: u64 = w * h * stride
+    scratch.reset(num_states)
+    let gen: u64 = scratch.cur_gen
+
+    let start_idx: u64 = (sy * w + sx) * stride + 4u64
+    scratch.seen_gen[start_idx] = gen
+    scratch.g_cost[start_idx] = 0i64
+    scratch.parent[start_idx] = start_idx
+    heap_push(mut scratch.heap, HeapEntry {
+        f: manhattan(src, dst),
+        g: 0i64,
+        state: start_idx,
+    })
+
+    let goal_state: Option<u64> = .None
+
+    while true {
+        let .Some(cur) = heap_pop(mut scratch.heap) else { break }
+        if cur.g > scratch.g_cost[cur.state] { continue }
+
+        let cell: u64 = cur.state / stride
+        let dir: u64 = cur.state % stride
+        let cx: u64 = cell % w
+        let cy: u64 = cell / w
+
+        if cx == tx && cy == ty {
+            goal_state = .Some(cur.state)
+            break
+        }
+
+        let cur_pt: Point = Point { x: xs[cx], y: ys[cy] }
+
+        // Expand 4 orthogonal neighbors: 0=Right, 1=Left, 2=Down, 3=Up.
+        for ndir in 0..4u64 {
+            let valid_nb: bool = match ndir {
+                0u64 => cx + 1u64 < w,
+                1u64 => cx > 0u64,
+                2u64 => cy + 1u64 < h,
+                _ => cy > 0u64,
+            }
+            if !valid_nb { continue }
+
+            let nx: u64 = match ndir {
+                0u64 => cx + 1u64,
+                1u64 => cx - 1u64,
+                _ => cx,
+            }
+            let ny: u64 = match ndir {
+                2u64 => cy + 1u64,
+                3u64 => cy - 1u64,
+                _ => cy,
+            }
+
+            let next_pt: Point = Point { x: xs[nx], y: ys[ny] }
+            let seg: Segment = Segment { a: cur_pt, b: next_pt }
+            let .Some(extra) = step_penalty(
+                seg,
+                obstacles,
+                placed,
+                edge_start,
+                edge_end,
+                policy,
+            ) else { continue }
+
+            let turn: i64 = if dir == 4u64 || dir == ndir { 0i64 } else { BEND_COST }
+            let ng: i64 = cur.g + manhattan(cur_pt, next_pt) + turn + extra
+            let nstate: u64 = (ny * w + nx) * stride + ndir
+
+            let better: bool = scratch.seen_gen[nstate] != gen || ng < scratch.g_cost[nstate]
+            if better {
+                scratch.seen_gen[nstate] = gen
+                scratch.g_cost[nstate] = ng
+                scratch.parent[nstate] = cur.state
+                let h_est: i64 = manhattan(next_pt, dst)
+                heap_push(mut scratch.heap, HeapEntry {
+                    f: ng + h_est,
+                    g: ng,
+                    state: nstate,
+                })
+            }
+        }
+    }
+
+    let .Some(gs) = goal_state else { return .None }
+    let rev: Vec<Point> = []
+    let cur: u64 = gs
+    while true {
+        let cell: u64 = cur / stride
+        let cx: u64 = cell % w
+        let cy: u64 = cell / w
+        rev.push(Point { x: xs[cx], y: ys[cy] })
+        if cur == start_idx { break }
+        cur = scratch.parent[cur]
+    }
+    rev.reverse()
+    .Some(rev)
+}
+
+/// Builds the orthogonal routing grid coordinate lines from lanes, nodes, ports, and manual bends.
+pub fn build_routing_grid(
+    lanes: Vec<LayoutLane>,
+    nodes: Vec<LayoutNode>,
+    ports: Vec<Point>,
+    bends: Vec<Point>,
+    canvas_w: i64,
+    canvas_h: i64,
+    track_gap: i64,
+) -> (Vec<i64>, Vec<i64>) {
+    let raw_x: Vec<i64> = [track_gap, canvas_w - track_gap]
+    let raw_y: Vec<i64> = [track_gap, canvas_h - track_gap]
+
+    for l in lanes {
+        raw_x.push(l.content.x + track_gap)
+        raw_x.push(l.content.x + l.content.w - track_gap)
+        raw_y.push(l.content.y + track_gap)
+        raw_y.push(l.content.y + l.content.h - track_gap)
+        raw_y.push(l.content.y)
+        raw_y.push(l.content.y + l.content.h)
+    }
+
+    for nd in nodes {
+        let r: Rect = nd.rect
+        raw_x.push(r.x - track_gap)
+        raw_x.push(r.x)
+        raw_x.push(r.x + r.w / 2i64)
+        raw_x.push(r.x + r.w)
+        raw_x.push(r.x + r.w + track_gap)
+
+        raw_y.push(r.y - track_gap)
+        raw_y.push(r.y)
+        raw_y.push(r.y + r.h / 2i64)
+        raw_y.push(r.y + r.h)
+        raw_y.push(r.y + r.h + track_gap)
+    }
+
+    for p in ports {
+        raw_x.push(p.x)
+        raw_y.push(p.y)
+    }
+
+    for b in bends {
+        raw_x.push(b.x)
+        raw_y.push(b.y)
+    }
+
+    (sort_unique(mut raw_x), sort_unique(mut raw_y))
+}
+
+/// Computes the outward port stub point one `gap` outside `pt` along `side`.
+pub fn port_stub(pt: Point, side: PortSide, gap: i64) -> Point {
+    match side {
+        PortSide.Top => Point { x: pt.x, y: pt.y - gap },
+        PortSide.Right => Point { x: pt.x + gap, y: pt.y },
+        PortSide.Bottom => Point { x: pt.x, y: pt.y + gap },
+        PortSide.Left => Point { x: pt.x - gap, y: pt.y },
+    }
+}
+
+/// Computes interior perpendicular crossing points for each routed edge.
+/// Only proper interior crossings are marked; shared-endpoint T-junctions never receive hops.
+pub fn compute_jump_hops(mut edges: Vec<RoutedEdge>) {
+    let n: u64 = edges.len()
+    for i in 0..n {
+        edges[i].hops.clear()
+    }
+
+    for i in 0..n {
+        for j in (i + 1u64)..n {
+            let len_i: u64 = edges[i].points.len()
+            let len_j: u64 = edges[j].points.len()
+            if len_i < 2u64 || len_j < 2u64 { continue }
+
+            for si in 0..(len_i - 1u64) {
+                let seg_i: Segment = Segment { a: edges[i].points[si], b: edges[i].points[si + 1u64] }
+                for sj in 0..(len_j - 1u64) {
+                    let seg_j: Segment = Segment { a: edges[j].points[sj], b: edges[j].points[sj + 1u64] }
+                    match seg_i.proper_cross_point(seg_j) {
+                        .Some(pt) => {
+                            // Standard Visio/ISO convention: horizontal segment hops over vertical.
+                            if seg_i.is_horizontal() {
+                                if !edges[i].hops.contains(pt) {
+                                    edges[i].hops.push(pt)
+                                }
+                            } else if !edges[j].hops.contains(pt) {
+                                edges[j].hops.push(pt)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Routes all connectors in `edges` around `nodes` with shared-endpoint trunk merging,
+/// parallel track separation, manual bend preservation, and jump-hop calculation.
+pub fn route_all_edges(
+    lanes: Vec<LayoutLane>,
+    nodes: Vec<LayoutNode>,
+    edges: Vec<EdgeSpec>,
+    canvas_w: i64,
+    canvas_h: i64,
+    cfg: LayoutConfig,
+) -> Vec<RoutedEdge> {
+    let obstacles: Vec<Rect> = []
+    for nd in nodes {
+        obstacles.push(nd.rect)
+    }
+
+    let chosen_ports: Vec<(PortSide, PortSide)> = []
+    let port_pts: Vec<Point> = []
+    let all_bends: Vec<Point> = []
+
+    for e in edges {
+        if e.from < nodes.len() && e.to < nodes.len() {
+            let pair: (PortSide, PortSide) = choose_ports(
+                nodes[e.from],
+                nodes[e.to],
+                e.from_port,
+                e.to_port,
+            )
+            chosen_ports.push(pair)
+            port_pts.push(port_point(nodes[e.from].rect, pair.0))
+            port_pts.push(port_point(nodes[e.to].rect, pair.1))
+            for b in e.manual_bends {
+                all_bends.push(b)
+            }
+        } else {
+            chosen_ports.push((PortSide.Right, PortSide.Left))
+        }
+    }
+
+    let grid: (Vec<i64>, Vec<i64>) = build_routing_grid(
+        lanes,
+        nodes,
+        port_pts,
+        all_bends,
+        canvas_w,
+        canvas_h,
+        cfg.track_gap,
+    )
+    let xs: Vec<i64> = grid.0
+    let ys: Vec<i64> = grid.1
+    let scratch: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
+
+    let placed: Vec<PlacedSegment> = []
+    let routed: Vec<RoutedEdge> = []
+
+    for i in 0..edges.len() {
+        let e: EdgeSpec = edges[i].clone()
+        if e.from >= nodes.len() || e.to >= nodes.len() { continue }
+
+        let fp: PortSide = chosen_ports[i].0
+        let tp: PortSide = chosen_ports[i].1
+        let start_pt: Point = port_point(nodes[e.from].rect, fp)
+        let end_pt: Point = port_point(nodes[e.to].rect, tp)
+        let s_stub: Point = port_stub(start_pt, fp, cfg.track_gap)
+        let e_stub: Point = port_stub(end_pt, tp, cfg.track_gap)
+
+        // Enforce perpendicular port stubs when clear of obstacles and unrelated segments
+        // so arrowheads enter straight into ports and converging connectors merge onto a trunk.
+        let default_policy: RoutePolicy = RoutePolicy {}
+        let s_stub_seg: Segment = Segment { a: start_pt, b: s_stub }
+        let e_stub_seg: Segment = Segment { a: e_stub, b: end_pt }
+        let use_s_stub: bool = step_penalty(s_stub_seg, obstacles, placed, start_pt, end_pt, default_policy) is .Some(_)
+        let use_e_stub: bool = step_penalty(e_stub_seg, obstacles, placed, start_pt, end_pt, default_policy) is .Some(_)
+
+        let inner_waypoints: Vec<Point> = [if use_s_stub { s_stub } else { start_pt }]
+        for b in e.manual_bends {
+            inner_waypoints.push(b)
+        }
+        inner_waypoints.push(if use_e_stub { e_stub } else { end_pt })
+
+        let full_pts: Vec<Point> = []
+        if use_s_stub {
+            full_pts.push(start_pt)
+        }
+        let used_fallback: bool = false
+
+        for w_idx in 0..(inner_waypoints.len() - 1u64) {
+            let leg_src: Point = inner_waypoints[w_idx]
+            let leg_dst: Point = inner_waypoints[w_idx + 1u64]
+            let leg_opt: Option<Vec<Point>> = route_leg_astar(
+                xs,
+                ys,
+                leg_src,
+                leg_dst,
+                obstacles,
+                placed,
+                start_pt,
+                end_pt,
+                default_policy,
+                mut scratch,
+            )
+            let leg: Vec<Point> = match leg_opt {
+                .Some(p) => p,
+                .None => {
+                    used_fallback = true
+                    if leg_src.x == leg_dst.x || leg_src.y == leg_dst.y {
+                        [leg_src, leg_dst]
+                    } else {
+                        [leg_src, Point { x: leg_dst.x, y: leg_src.y }, leg_dst]
+                    }
+                }
+            }
+            for p_idx in 0..leg.len() {
+                if full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != leg[p_idx] {
+                    full_pts.push(leg[p_idx])
+                }
+            }
+        }
+        if use_e_stub && (full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != end_pt) {
+            full_pts.push(end_pt)
+        }
+
+        let clean_pts: Vec<Point> = simplify_polyline(full_pts, e.manual_bends)
+
+        if clean_pts.len() >= 2u64 {
+            for s_idx in 0..(clean_pts.len() - 1u64) {
+                let seg: Segment = Segment { a: clean_pts[s_idx], b: clean_pts[s_idx + 1u64] }
+                if seg.is_orthogonal() {
+                    placed.push(PlacedSegment {
+                        seg,
+                        edge_start: start_pt,
+                        edge_end: end_pt,
+                    })
+                }
+            }
+        }
+
+        routed.push(RoutedEdge {
+            index: i,
+            id: e.id.clone(),
+            from: e.from,
+            to: e.to,
+            label: e.label.clone(),
+            from_port: fp,
+            to_port: tp,
+            start: start_pt,
+            end: end_pt,
+            points: clean_pts,
+            hops: [],
+            used_fallback,
+        })
+    }
+
+    compute_jump_hops(mut routed)
+    routed
+}

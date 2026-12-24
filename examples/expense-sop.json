@@ -1,0 +1,27 @@
+{
+  "title": "Expense Approval SOP",
+  "direction": "Horizontal",
+  "lanes": [
+    { "id": "requester", "title": "Requester" },
+    { "id": "manager", "title": "Manager" },
+    { "id": "finance", "title": "Finance" }
+  ],
+  "nodes": [
+    { "id": "start", "lane": 0, "kind": "Start", "label": "Start", "col": 0 },
+    { "id": "submit", "lane": 0, "kind": "Process", "label": "Submit Claim", "col": 1 },
+    { "id": "revise", "lane": 0, "kind": "Process", "label": "Revise Claim", "col": 2 },
+    { "id": "review", "lane": 1, "kind": "Decision", "label": "Approved?", "col": 2 },
+    { "id": "receipt", "lane": 2, "kind": "Document", "label": "Verify Receipt", "col": 3 },
+    { "id": "payout", "lane": 2, "kind": "Process", "label": "Disburse Funds", "col": 4 },
+    { "id": "end", "lane": 2, "kind": "End", "label": "Complete", "col": 5 }
+  ],
+  "edges": [
+    { "id": "e1", "from": 0, "to": 1, "label": "" },
+    { "id": "e2", "from": 1, "to": 3, "label": "Submit" },
+    { "id": "e3", "from": 3, "to": 2, "label": "No" },
+    { "id": "e4", "from": 2, "to": 3, "label": "Resubmit" },
+    { "id": "e5", "from": 3, "to": 4, "label": "Yes" },
+    { "id": "e6", "from": 4, "to": 5, "label": "" },
+    { "id": "e7", "from": 5, "to": 6, "label": "" }
+  ]
+}

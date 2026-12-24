@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang, LLD, and Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check and lint
+        run: |
+          blood --version
+          blood check --all-errors
+          blood lint *.blood
+
+      - name: Run verification suite (VM + Native)
+        run: |
+          blood test --engine vm --skip-tag native
+          blood test
+
+      - name: Build native CLI, C-ABI shared library, and WebAssembly module
+        run: |
+          blood build jalur.main -o ./jalur
+          ./jalur demo ./demo.svg
+          ./jalur check examples/expense-sop.json
+          blood build jalur --emit cdylib --emit-header jalur.h -o libjalur.so
+          blood build jalur --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
+          ls -lh ./jalur ./libjalur.so ./jalur.h ./jalur.wasm ./demo.svg

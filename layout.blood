@@ -1,0 +1,200 @@
+namespace jalur
+
+/// Computes deterministic column ranks for all nodes in `spec`.
+/// Handles cycles cleanly by bounding relaxation passes to the node count.
+pub fn assign_columns(spec: DiagramSpec) -> Vec<u64> {
+    let n: u64 = spec.nodes.len()
+    let cols: Vec<u64> = Vec.filled<u64>(n, 0u64)
+    let pinned: Vec<bool> = Vec.filled<bool>(n, false)
+
+    for i in 0..n {
+        match spec.nodes[i].col {
+            .Some(c) => {
+                cols[i] = c
+                pinned[i] = true
+            }
+            .None => {}
+        }
+    }
+
+    // Relax forward edges up to `n` rounds so acyclic paths get longest-path ranks
+    // while cyclic feedback edges terminate deterministically.
+    for _pass in 0..n {
+        let changed: bool = false
+        for e in spec.edges {
+            if e.from < n && e.to < n && e.from != e.to && !pinned[e.to] {
+                // Only advance forward if this looks like a forward edge or initial pass.
+                let next_col: u64 = cols[e.from] + 1u64
+                if next_col > cols[e.to] && next_col < n {
+                    cols[e.to] = next_col
+                    changed = true
+                }
+            }
+        }
+        if !changed { break }
+    }
+
+    cols
+}
+
+/// Chooses natural attachment ports for an edge when not explicitly pinned.
+pub fn choose_ports(
+    from_node: LayoutNode,
+    to_node: LayoutNode,
+    from_override: Option<PortSide>,
+    to_override: Option<PortSide>,
+) -> (PortSide, PortSide) {
+    let default_pair: (PortSide, PortSide) = if from_node.lane == to_node.lane {
+        if to_node.col > from_node.col {
+            (PortSide.Right, PortSide.Left)
+        } else if to_node.col < from_node.col {
+            (PortSide.Bottom, PortSide.Bottom)
+        } else if to_node.rect.y >= from_node.rect.y {
+            (PortSide.Bottom, PortSide.Top)
+        } else {
+            (PortSide.Top, PortSide.Bottom)
+        }
+    } else if to_node.lane > from_node.lane {
+        if to_node.col == from_node.col {
+            (PortSide.Bottom, PortSide.Top)
+        } else if to_node.col > from_node.col {
+            (PortSide.Bottom, PortSide.Left)
+        } else {
+            (PortSide.Bottom, PortSide.Top)
+        }
+    } else {
+        if to_node.col == from_node.col {
+            (PortSide.Top, PortSide.Bottom)
+        } else if to_node.col > from_node.col {
+            (PortSide.Top, PortSide.Left)
+        } else {
+            (PortSide.Top, PortSide.Bottom)
+        }
+    }
+
+    let fp: PortSide = match from_override {
+        .Some(p) => p,
+        .None => default_pair.0,
+    }
+    let tp: PortSide = match to_override {
+        .Some(p) => p,
+        .None => default_pair.1,
+    }
+    (fp, tp)
+}
+
+/// Computes deterministic swimlane bounds, collision-free node rectangles, and routed edges.
+pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
+    let lane_count: u64 = spec.lanes.len()
+    let node_count: u64 = spec.nodes.len()
+    let cols: Vec<u64> = assign_columns(spec)
+
+    let max_col: u64 = 0u64
+    for i in 0..node_count {
+        if cols[i] > max_col { max_col = cols[i] }
+    }
+    let col_count: u64 = if node_count == 0u64 { 1u64 } else { max_col + 1u64 }
+
+    // Count how many nodes land in each (lane, col) cell and assign each node a slot index.
+    let total_cells: u64 = lane_count * col_count
+    let cell_counts: Vec<u64> = Vec.filled<u64>(total_cells, 0u64)
+    let node_slots: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+    let lane_max_slots: Vec<u64> = Vec.filled<u64>(lane_count, 1u64)
+
+    for i in 0..node_count {
+        let lane_idx: u64 = if lane_count == 0u64 {
+            0u64
+        } else if spec.nodes[i].lane < lane_count {
+            spec.nodes[i].lane
+        } else {
+            lane_count - 1u64
+        }
+        if lane_count > 0u64 {
+            let cell_idx: u64 = lane_idx * col_count + cols[i]
+            let slot: u64 = cell_counts[cell_idx]
+            node_slots[i] = slot
+            cell_counts[cell_idx] = slot + 1u64
+            if slot + 1u64 > lane_max_slots[lane_idx] {
+                lane_max_slots[lane_idx] = slot + 1u64
+            }
+        }
+    }
+
+    // Compute swimlane geometry (horizontal swimlanes: header on left, content on right).
+    let content_w: i64 = cfg.lane_pad_x * 2i64 + col_count.to_i64() * cfg.cell_w
+    let header_x: i64 = cfg.margin
+    let content_x: i64 = cfg.margin + cfg.header_w
+    let cur_y: i64 = cfg.margin + cfg.title_h
+
+    let layout_lanes: Vec<LayoutLane> = []
+    for l in 0..lane_count {
+        let slots: i64 = lane_max_slots[l].to_i64()
+        let lane_h: i64 = cfg.lane_pad_y * 2i64 + slots * cfg.cell_h
+        layout_lanes.push(LayoutLane {
+            index: l,
+            id: spec.lanes[l].id.clone(),
+            title: spec.lanes[l].title.clone(),
+            header: Rect { x: header_x, y: cur_y, w: cfg.header_w, h: lane_h },
+            content: Rect { x: content_x, y: cur_y, w: content_w, h: lane_h },
+        })
+        cur_y += lane_h
+    }
+
+    let canvas_w: i64 = cfg.margin * 2i64 + cfg.header_w + content_w
+    let canvas_h: i64 = cur_y + cfg.margin
+
+    // Place each node centered inside its (lane, col, slot) cell.
+    let layout_nodes: Vec<LayoutNode> = []
+    for i in 0..node_count {
+        let lane_idx: u64 = if lane_count == 0u64 {
+            0u64
+        } else if spec.nodes[i].lane < lane_count {
+            spec.nodes[i].lane
+        } else {
+            lane_count - 1u64
+        }
+        let col_idx: u64 = cols[i]
+        let slot_idx: u64 = node_slots[i]
+
+        let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
+            NodeKind.Connector => (44i64, 44i64),
+            NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
+            _ => (cfg.node_w, cfg.node_h),
+        }
+
+        let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * cfg.cell_w
+        let lane_top: i64 = if lane_count > 0u64 { layout_lanes[lane_idx].content.y } else { cfg.margin + cfg.title_h }
+        let cell_y: i64 = lane_top + cfg.lane_pad_y + slot_idx.to_i64() * cfg.cell_h
+
+        let nx: i64 = cell_x + (cfg.cell_w - nw) / 2i64
+        let ny: i64 = cell_y + (cfg.cell_h - nh) / 2i64
+
+        layout_nodes.push(LayoutNode {
+            index: i,
+            id: spec.nodes[i].id.clone(),
+            lane: lane_idx,
+            col: col_idx,
+            kind: spec.nodes[i].kind,
+            label: spec.nodes[i].label.clone(),
+            rect: Rect { x: nx, y: ny, w: nw, h: nh },
+        })
+    }
+
+    let routed_edges: Vec<RoutedEdge> = route_all_edges(
+        layout_lanes,
+        layout_nodes,
+        spec.edges,
+        canvas_w,
+        canvas_h,
+        cfg,
+    )
+
+    LayoutResult {
+        title: spec.title.clone(),
+        width: canvas_w,
+        height: canvas_h,
+        lanes: layout_lanes,
+        nodes: layout_nodes,
+        edges: routed_edges,
+    }
+}

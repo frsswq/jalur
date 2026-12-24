@@ -1,0 +1,56 @@
+namespace jalur
+
+/// ABI version for the `jalur` C and WebAssembly buffer interface.
+@export("jalur_abi_version")
+pub fn jalur_abi_version() -> u32 {
+    1u32
+}
+
+/// Copies `text` into caller-provided `out` slice.
+/// Returns written byte count on success, or `-(required_len)` if `out` is too small.
+priv fn write_slice_result(text: str, mut out: [u8]) -> i32 {
+    let n: u64 = text.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    for i in 0..n {
+        out[i] = text.byte(i)
+    }
+    n.to_i32()
+}
+
+/// Decodes `DiagramSpec` JSON from `input`, computes layout and orthogonal routes,
+/// and writes `LayoutResult` JSON into `out`.
+/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+@export("jalur_layout_json")
+pub fn jalur_layout_json(input: [u8], mut out: [u8]) -> i32 {
+    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
+    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let encoded: str = std.json.encode<LayoutResult>(layout)
+    write_slice_result(encoded, mut out)
+}
+
+/// Decodes `DiagramSpec` JSON from `input`, lays out and routes the flowchart,
+/// and writes standalone SVG XML into `out`.
+/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+@export("jalur_render_svg")
+pub fn jalur_render_svg(input: [u8], mut out: [u8]) -> i32 {
+    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
+    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let svg: str = render_svg(layout)
+    write_slice_result(svg, mut out)
+}
+
+/// Decodes `DiagramSpec` JSON from `input`, validates ISO 5807 rules and geometric invariants,
+/// and writes `ValidationReport` JSON into `out`.
+/// Returns written bytes (>= 0), `-required_bytes` if `out` is too small, or `-1` on invalid input.
+@export("jalur_check_json")
+pub fn jalur_check_json(input: [u8], mut out: [u8]) -> i32 {
+    let raw: str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return -1i32 }
+    let spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch { std.json.Bad { .. } => return -1i32 }
+    let report: ValidationReport = validate_diagram(spec)
+    let encoded: str = std.json.encode<ValidationReport>(report)
+    write_slice_result(encoded, mut out)
+}

@@ -1,0 +1,253 @@
+namespace jalur
+
+/// Validates structural integrity and ISO 5807 flowchart conventions on `spec`.
+pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
+    let issues: Vec<ValidationIssue> = []
+    let lane_count: u64 = spec.lanes.len()
+    let node_count: u64 = spec.nodes.len()
+
+    if lane_count == 0u64 {
+        issues.push(ValidationIssue {
+            code: "no_lanes",
+            severity: Severity.Error,
+            message: "diagram must declare at least one swimlane",
+        })
+    }
+
+    let seen_nodes: Set<str> = Set.new<str>()
+    let start_indices: Vec<u64> = []
+    let has_end: bool = false
+    let connector_counts: Map<str, u64> = Map.new<str, u64>()
+
+    for i in 0..node_count {
+        let nd: NodeSpec = spec.nodes[i].clone()
+        if !seen_nodes.insert(nd.id.clone()) {
+            issues.push(ValidationIssue {
+                code: "duplicate_node_id",
+                severity: Severity.Error,
+                message: "duplicate node id '${nd.id}'",
+            })
+        }
+        if lane_count > 0u64 && nd.lane >= lane_count {
+            issues.push(ValidationIssue {
+                code: "lane_out_of_range",
+                severity: Severity.Error,
+                message: "node '${nd.id}' references lane ${nd.lane} >= ${lane_count}",
+            })
+        }
+        match nd.kind {
+            NodeKind.Start => start_indices.push(i),
+            NodeKind.End => { has_end = true },
+            NodeKind.Connector => {
+                let prev: u64 = connector_counts.lookup(nd.label) ?? 0u64
+                connector_counts.insert(nd.label.clone(), prev + 1u64)
+            }
+            _ => {}
+        }
+    }
+
+    let out_degree: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+    let in_degree: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+
+    for e in spec.edges {
+        if e.from >= node_count || e.to >= node_count {
+            issues.push(ValidationIssue {
+                code: "edge_endpoint_out_of_range",
+                severity: Severity.Error,
+                message: "edge '${e.id}' references missing node (${e.from} -> ${e.to})",
+            })
+        } else {
+            out_degree[e.from] = out_degree[e.from] + 1u64
+            in_degree[e.to] = in_degree[e.to] + 1u64
+            if e.from == e.to {
+                issues.push(ValidationIssue {
+                    code: "self_loop_edge",
+                    severity: Severity.Warning,
+                    message: "edge '${e.id}' is a self-loop on node ${e.from}",
+                })
+            }
+        }
+    }
+
+    if node_count > 0u64 && start_indices.is_empty() {
+        issues.push(ValidationIssue {
+            code: "iso5807_missing_start",
+            severity: Severity.Warning,
+            message: "ISO 5807 recommends a Start terminator node",
+        })
+    }
+    if node_count > 0u64 && !has_end {
+        issues.push(ValidationIssue {
+            code: "iso5807_missing_end",
+            severity: Severity.Warning,
+            message: "ISO 5807 recommends an End terminator node",
+        })
+    }
+
+    for i in 0..node_count {
+        if spec.nodes[i].kind == NodeKind.Decision && out_degree[i] < 2u64 {
+            let id: str = spec.nodes[i].id.clone()
+            issues.push(ValidationIssue {
+                code: "iso5807_decision_branching",
+                severity: Severity.Warning,
+                message: "decision node '${id}' has ${out_degree[i]} outgoing edge(s), expected >= 2",
+            })
+        }
+    }
+
+    // ISO 5807 clause 9.4.1: circle connectors must carry matching out/in identifiers (count >= 2).
+    connector_counts.for_each { label, count =>
+        if count < 2u64 {
+            issues.push(ValidationIssue {
+                code: "iso5807_unpaired_connector",
+                severity: Severity.Warning,
+                message: "ISO 5807 connector '${label}' appears ${count} time(s), expected an out/in pair",
+            })
+        }
+    }
+
+    // Reachability check from Start nodes via BFS.
+    if !start_indices.is_empty() {
+        let visited: Vec<bool> = Vec.filled<bool>(node_count, false)
+        let queue: Vec<u64> = []
+        for s in start_indices {
+            visited[s] = true
+            queue.push(s)
+        }
+        let head: u64 = 0u64
+        while head < queue.len() {
+            let cur: u64 = queue[head]
+            head += 1u64
+            for e in spec.edges {
+                if e.from == cur && e.to < node_count && !visited[e.to] {
+                    visited[e.to] = true
+                    queue.push(e.to)
+                }
+            }
+        }
+        for i in 0..node_count {
+            if !visited[i] {
+                let id: str = spec.nodes[i].id.clone()
+                issues.push(ValidationIssue {
+                    code: "unreachable_node",
+                    severity: Severity.Warning,
+                    message: "node '${id}' is unreachable from any Start node",
+                })
+            }
+        }
+    }
+
+    let has_error: bool = false
+    for iss in issues {
+        if iss.severity == Severity.Error {
+            has_error = true
+        }
+    }
+    ValidationReport { valid: !has_error, issues }
+}
+
+/// Exhaustively audits all geometric and routing invariants on a `LayoutResult`.
+/// Returns an empty vector when every invariant holds.
+pub fn audit_layout_invariants(layout: LayoutResult) -> Vec<str> {
+    let violations: Vec<str> = []
+
+    // 1. Every node must be strictly contained within its assigned swimlane content rectangle.
+    for nd in layout.nodes {
+        if nd.lane >= layout.lanes.len() {
+            violations.push("node '${nd.id}' has out-of-range lane ${nd.lane}")
+        } else {
+            let lane_rect: Rect = layout.lanes[nd.lane].content
+            if !lane_rect.contains_rect(nd.rect) {
+                violations.push("node '${nd.id}' escapes lane ${nd.lane} bounds")
+            }
+        }
+    }
+
+    // 2. No two nodes may overlap.
+    let n_nodes: u64 = layout.nodes.len()
+    for i in 0..n_nodes {
+        for j in (i + 1u64)..n_nodes {
+            if layout.nodes[i].rect.overlaps_rect(layout.nodes[j].rect) {
+                violations.push("nodes '${layout.nodes[i].id}' and '${layout.nodes[j].id}' overlap")
+            }
+        }
+    }
+
+    // 3. Every routed edge must start/end on its exact ports, be strictly orthogonal,
+    //    and never pierce any node interior.
+    let n_edges: u64 = layout.edges.len()
+    for e in layout.edges {
+        if e.points.len() < 2u64 {
+            violations.push("edge '${e.id}' has fewer than 2 points")
+            continue
+        }
+        if e.points[0] != e.start {
+            violations.push("edge '${e.id}' does not start at its source port")
+        }
+        if e.points[e.points.len() - 1u64] != e.end {
+            violations.push("edge '${e.id}' does not end at its target port")
+        }
+        for s_idx in 0..(e.points.len() - 1u64) {
+            let seg: Segment = Segment { a: e.points[s_idx], b: e.points[s_idx + 1u64] }
+            if !seg.is_orthogonal() {
+                violations.push("edge '${e.id}' segment ${s_idx} is non-orthogonal or zero-length")
+            }
+            for nd in layout.nodes {
+                if seg.pierces_rect_interior(nd.rect) {
+                    violations.push("edge '${e.id}' pierces interior of node '${nd.id}'")
+                }
+            }
+        }
+    }
+
+    // 4. Unrelated edges (not sharing a start or end port) must never have collinear overlaps.
+    for i in 0..n_edges {
+        for j in (i + 1u64)..n_edges {
+            if edges_share_endpoint(layout.edges[i].start, layout.edges[i].end, layout.edges[j].start, layout.edges[j].end) {
+                continue
+            }
+            let len_i: u64 = layout.edges[i].points.len()
+            let len_j: u64 = layout.edges[j].points.len()
+            if len_i < 2u64 || len_j < 2u64 { continue }
+            for si in 0..(len_i - 1u64) {
+                let seg_i: Segment = Segment { a: layout.edges[i].points[si], b: layout.edges[i].points[si + 1u64] }
+                for sj in 0..(len_j - 1u64) {
+                    let seg_j: Segment = Segment { a: layout.edges[j].points[sj], b: layout.edges[j].points[sj + 1u64] }
+                    if seg_i.collinear_overlap_strict(seg_j) {
+                        violations.push("unrelated edges '${layout.edges[i].id}' and '${layout.edges[j].id}' overlap collinearly")
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Every recorded jump-hop must lie on a proper interior crossing (never on an endpoint).
+    for i in 0..n_edges {
+        let len_i: u64 = layout.edges[i].points.len()
+        for hop in layout.edges[i].hops {
+            if hop == layout.edges[i].start || hop == layout.edges[i].end {
+                violations.push("edge '${layout.edges[i].id}' placed a hop on an endpoint")
+            }
+            let matched: bool = false
+            for j in 0..n_edges {
+                if i == j { continue }
+                let len_j: u64 = layout.edges[j].points.len()
+                if len_i < 2u64 || len_j < 2u64 { continue }
+                for si in 0..(len_i - 1u64) {
+                    let seg_i: Segment = Segment { a: layout.edges[i].points[si], b: layout.edges[i].points[si + 1u64] }
+                    for sj in 0..(len_j - 1u64) {
+                        let seg_j: Segment = Segment { a: layout.edges[j].points[sj], b: layout.edges[j].points[sj + 1u64] }
+                        if seg_i.proper_cross_point(seg_j) == .Some(hop) {
+                            matched = true
+                        }
+                    }
+                }
+            }
+            if !matched {
+                violations.push("edge '${layout.edges[i].id}' has orphan hop not on a proper crossing")
+            }
+        }
+    }
+
+    violations
+}

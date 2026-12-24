@@ -1,0 +1,470 @@
+namespace jalur
+
+/// Helper that builds a minimal 1-lane diagram with two sources converging on one target port.
+priv fn converging_trunk_diagram() -> DiagramSpec {
+    DiagramSpec {
+        title: "Converging Trunk",
+        direction: Direction.Horizontal,
+        lanes: [
+            LaneSpec { id: "l0", title: "Lane 0" },
+            LaneSpec { id: "l1", title: "Lane 1" },
+        ],
+        nodes: [
+            NodeSpec { id: "a", lane: 0u64, kind: NodeKind.Process, label: "Source A", col: .Some(0u64) },
+            NodeSpec { id: "b", lane: 1u64, kind: NodeKind.Process, label: "Source B", col: .Some(0u64) },
+            NodeSpec { id: "target", lane: 0u64, kind: NodeKind.Process, label: "Merge Target", col: .Some(1u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "e_a", from: 0u64, to: 2u64, from_port: .Some(PortSide.Right), to_port: .Some(PortSide.Bottom) },
+            EdgeSpec { id: "e_b", from: 1u64, to: 2u64, from_port: .Some(PortSide.Right), to_port: .Some(PortSide.Bottom) },
+        ],
+    }
+}
+
+test "shared endpoint edges merge cleanly without false hops" {
+    let layout: LayoutResult = layout_diagram(converging_trunk_diagram(), LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    assert layout.edges.len() == 2u64
+    assert !layout.edges[0].used_fallback
+    assert !layout.edges[1].used_fallback
+    // Both edges converge onto the same bottom port; neither should get a bogus jump-hop.
+    assert layout.edges[0].hops.is_empty()
+    assert layout.edges[1].hops.is_empty()
+    // Final approaching segment of both edges enters vertically along target.bottom.x.
+    let e0_pts: Vec<Point> = layout.edges[0].points.clone()
+    let e1_pts: Vec<Point> = layout.edges[1].points.clone()
+    let target_x: i64 = layout.edges[0].end.x
+    assert e0_pts[e0_pts.len() - 2u64].x == target_x
+    assert e1_pts[e1_pts.len() - 2u64].x == target_x
+}
+
+test "unrelated parallel edges stay separated without collinear overlap" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Parallel Separation",
+        direction: Direction.Horizontal,
+        lanes: [LaneSpec { id: "l0", title: "Lane 0" }],
+        nodes: [
+            NodeSpec { id: "n0", lane: 0u64, kind: NodeKind.Start, label: "A", col: .Some(0u64) },
+            NodeSpec { id: "n1", lane: 0u64, kind: NodeKind.Process, label: "B", col: .Some(1u64) },
+            NodeSpec { id: "n2", lane: 0u64, kind: NodeKind.End, label: "C", col: .Some(2u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "e0", from: 0u64, to: 1u64, from_port: .Some(PortSide.Bottom), to_port: .Some(PortSide.Bottom) },
+            EdgeSpec { id: "e1", from: 0u64, to: 2u64, from_port: .Some(PortSide.Top), to_port: .Some(PortSide.Top) },
+            EdgeSpec { id: "e2", from: 1u64, to: 2u64, from_port: .Some(PortSide.Bottom), to_port: .Some(PortSide.Bottom) },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    for e in layout.edges {
+        assert !e.used_fallback
+    }
+}
+
+test "obstacle avoidance detours cleanly around middle node" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Obstacle Detour",
+        direction: Direction.Horizontal,
+        lanes: [LaneSpec { id: "l0", title: "Lane 0" }],
+        nodes: [
+            NodeSpec { id: "left", lane: 0u64, kind: NodeKind.Start, label: "Left", col: .Some(0u64) },
+            NodeSpec { id: "blocker", lane: 0u64, kind: NodeKind.Process, label: "Blocker", col: .Some(1u64) },
+            NodeSpec { id: "right", lane: 0u64, kind: NodeKind.End, label: "Right", col: .Some(2u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "jump", from: 0u64, to: 2u64, from_port: .Some(PortSide.Right), to_port: .Some(PortSide.Left) },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    assert !layout.edges[0].used_fallback
+    // Must bend around blocker (at least 4 vertices for a clean detour).
+    assert layout.edges[0].points.len() >= 4u64
+}
+
+test "perpendicular crossing between unrelated edges records exact jump hop" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Crossing Hops",
+        direction: Direction.Horizontal,
+        lanes: [
+            LaneSpec { id: "l0", title: "Top" },
+            LaneSpec { id: "l1", title: "Bottom" },
+        ],
+        nodes: [
+            NodeSpec { id: "a", lane: 0u64, kind: NodeKind.Start, label: "A", col: .Some(0u64) },
+            NodeSpec { id: "b", lane: 0u64, kind: NodeKind.Process, label: "B", col: .Some(1u64) },
+            NodeSpec { id: "c", lane: 1u64, kind: NodeKind.Process, label: "C", col: .Some(0u64) },
+            NodeSpec { id: "d", lane: 1u64, kind: NodeKind.End, label: "D", col: .Some(1u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "diag1", from: 0u64, to: 3u64, from_port: .Some(PortSide.Right), to_port: .Some(PortSide.Left) },
+            EdgeSpec { id: "diag2", from: 2u64, to: 1u64, from_port: .Some(PortSide.Top), to_port: .Some(PortSide.Bottom) },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    let total_hops: u64 = layout.edges[0].hops.len() + layout.edges[1].hops.len()
+    assert total_hops >= 1u64
+}
+
+test "manual bend points survive routing and simplification" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Manual Bend",
+        direction: Direction.Horizontal,
+        lanes: [LaneSpec { id: "l0", title: "Lane 0" }],
+        nodes: [
+            NodeSpec { id: "a", lane: 0u64, kind: NodeKind.Start, label: "A", col: .Some(0u64) },
+            NodeSpec { id: "b", lane: 0u64, kind: NodeKind.End, label: "B", col: .Some(1u64) },
+        ],
+        edges: [
+            EdgeSpec {
+                id: "e0",
+                from: 0u64,
+                to: 1u64,
+                from_port: .Some(PortSide.Right),
+                to_port: .Some(PortSide.Left),
+                manual_bends: [Point { x: 400i64, y: 120i64 }],
+            },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    assert layout.edges[0].points.contains(Point { x: 400i64, y: 120i64 })
+}
+
+/// Property-based test: random multi-lane diagrams (including cycles and shared ports)
+/// satisfy every geometric and routing invariant and render deterministically.
+test "property: random swimlane diagrams uphold all layout and routing invariants" {
+    verify.property(.{ name: "swimlane_invariants", seed: 42u64, trials: 8u64 }) { mut t =>
+        let lane_count: u64 = t.uint_span(1u64, 3u64)
+        let node_count: u64 = t.uint_span(2u64, 4u64)
+        let edge_count: u64 = t.uint_span(1u64, 4u64)
+
+        let lanes: Vec<LaneSpec> = []
+        for l in 0..lane_count {
+            lanes.push(LaneSpec { id: "L${l}", title: "Lane ${l}" })
+        }
+
+        let nodes: Vec<NodeSpec> = []
+        for i in 0..node_count {
+            let lane: u64 = t.pick(lane_count)
+            let kind: NodeKind = if i == 0u64 {
+                NodeKind.Start
+            } else if i + 1u64 == node_count {
+                NodeKind.End
+            } else if t.bool() {
+                NodeKind.Decision
+            } else {
+                NodeKind.Process
+            }
+            nodes.push(NodeSpec { id: "N${i}", lane, kind, label: "Node ${i}" })
+        }
+
+        let edges: Vec<EdgeSpec> = []
+        for e in 0..edge_count {
+            let from: u64 = t.pick(node_count)
+            let to: u64 = t.pick(node_count)
+            if from != to {
+                edges.push(EdgeSpec { id: "E${e}", from, to })
+            }
+        }
+
+        let spec: DiagramSpec = DiagramSpec { title: "Prop", lanes, nodes, edges }
+        let layout1: LayoutResult = layout_diagram(spec, LayoutConfig {})
+        let layout2: LayoutResult = layout_diagram(spec, LayoutConfig {})
+        let violations: Vec<str> = audit_layout_invariants(layout1)
+
+        let no_fallback: bool = true
+        for re in layout1.edges {
+            if re.used_fallback { no_fallback = false }
+        }
+        violations.is_empty() && no_fallback && layout1 == layout2
+    }
+}
+
+priv fn find_coord_oracle(xs: Vec<i64>, target: i64) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i] == target { return .Some(i) }
+    }
+    .None
+}
+
+/// Simple exhaustive Dijkstra reference oracle on a small grid (no heuristic, linear scan)
+/// for differential verification against `route_leg_astar`.
+priv fn route_leg_oracle_cost(
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    src: Point,
+    dst: Point,
+    obstacles: Vec<Rect>,
+    placed: Vec<PlacedSegment>,
+    edge_start: Point,
+    edge_end: Point,
+) -> Option<i64> {
+    if src == dst { return .Some(0i64) }
+    let .Some(sx) = find_coord_oracle(xs, src.x) else { return .None }
+    let .Some(sy) = find_coord_oracle(ys, src.y) else { return .None }
+    let .Some(tx) = find_coord_oracle(xs, dst.x) else { return .None }
+    let .Some(ty) = find_coord_oracle(ys, dst.y) else { return .None }
+
+    let w: u64 = xs.len()
+    let h: u64 = ys.len()
+    let stride: u64 = 5u64
+    let n: u64 = w * h * stride
+    let inf: i64 = 1000000000000i64
+    let dist: Vec<i64> = Vec.filled<i64>(n, inf)
+    let done: Vec<bool> = Vec.filled<bool>(n, false)
+
+    let start_idx: u64 = (sy * w + sx) * stride + 4u64
+    dist[start_idx] = 0i64
+
+    while true {
+        let best_s: Option<u64> = .None
+        let best_d: i64 = inf
+        for s in 0..n {
+            if !done[s] && dist[s] < best_d {
+                best_d = dist[s]
+                best_s = .Some(s)
+            }
+        }
+        let .Some(cur) = best_s else { break }
+        done[cur] = true
+
+        let cell: u64 = cur / stride
+        let dir: u64 = cur % stride
+        let cx: u64 = cell % w
+        let cy: u64 = cell / w
+        if cx == tx && cy == ty {
+            return .Some(best_d)
+        }
+
+        let cur_pt: Point = Point { x: xs[cx], y: ys[cy] }
+        for ndir in 0..4u64 {
+            let valid_nb: bool = match ndir {
+                0u64 => cx + 1u64 < w,
+                1u64 => cx > 0u64,
+                2u64 => cy + 1u64 < h,
+                _ => cy > 0u64,
+            }
+            if !valid_nb { continue }
+            let nx: u64 = match ndir {
+                0u64 => cx + 1u64,
+                1u64 => cx - 1u64,
+                _ => cx,
+            }
+            let ny: u64 = match ndir {
+                2u64 => cy + 1u64,
+                3u64 => cy - 1u64,
+                _ => cy,
+            }
+            let next_pt: Point = Point { x: xs[nx], y: ys[ny] }
+            let seg: Segment = Segment { a: cur_pt, b: next_pt }
+            let .Some(extra) = step_penalty(seg, obstacles, placed, edge_start, edge_end, RoutePolicy {}) else {
+                continue
+            }
+            let turn: i64 = if dir == 4u64 || dir == ndir { 0i64 } else { BEND_COST }
+            let ng: i64 = best_d + manhattan(cur_pt, next_pt) + turn + extra
+            let nstate: u64 = (ny * w + nx) * stride + ndir
+            if ng < dist[nstate] {
+                dist[nstate] = ng
+            }
+        }
+    }
+    .None
+}
+
+/// Computes the exact cost of a routed polyline on the same objective as A*/oracle.
+priv fn polyline_cost(
+    pts: Vec<Point>,
+    placed: Vec<PlacedSegment>,
+    edge_start: Point,
+    edge_end: Point,
+) -> i64 {
+    if pts.len() < 2u64 { return 0i64 }
+    let total: i64 = 0i64
+    let prev_dir: u64 = 4u64
+    for i in 0..(pts.len() - 1u64) {
+        let a: Point = pts[i]
+        let b: Point = pts[i + 1u64]
+        if a == b { continue }
+        let dir: u64 = if b.x > a.x {
+            0u64
+        } else if b.x < a.x {
+            1u64
+        } else if b.y > a.y {
+            2u64
+        } else {
+            3u64
+        }
+        let turn: i64 = if prev_dir == 4u64 || prev_dir == dir { 0i64 } else { BEND_COST }
+        let seg: Segment = Segment { a, b }
+        let cross: i64 = 0i64
+        for ps in placed {
+            let shared: bool = edges_share_endpoint(edge_start, edge_end, ps.edge_start, ps.edge_end)
+            if !shared && seg.proper_cross_point(ps.seg) is .Some(_) {
+                cross += CROSS_COST
+            }
+        }
+        total += manhattan(a, b) + turn + cross
+        prev_dir = dir
+    }
+    total
+}
+
+/// Compact grid routing scenario for differential A* vs. Dijkstra oracle verification.
+@derive(Eq, Show)
+pub struct GridCase {
+    pub w: u64,
+    pub h: u64,
+    pub sx: u64,
+    pub sy: u64,
+    pub tx: u64,
+    pub ty: u64,
+    pub obstacle: Option<Rect>,
+    pub blocker_seg: Option<PlacedSegment>,
+}
+
+/// Differential test: proves our binary-heap A* router finds the exact same optimal cost
+/// as an exhaustive brute-force Dijkstra oracle across random grids, obstacles, and placed segments.
+test "differential: A* router matches exhaustive Dijkstra oracle cost" {
+    verify.compare<GridCase, Option<i64>>(
+        .{ name: "astar_vs_oracle", seed: 108u64, trials: 48u64, shrink_replays: 128u64 },
+        { mut t =>
+            let w: u64 = t.uint_span(4u64, 6u64)
+            let h: u64 = t.uint_span(4u64, 6u64)
+            let sx: u64 = t.pick(w)
+            let sy: u64 = t.pick(h)
+            let tx: u64 = t.pick(w)
+            let ty: u64 = t.pick(h)
+            let obs: Option<Rect> = if t.bool() {
+                let ox: i64 = (t.uint_span(1u64, w - 2u64) * 20u64).to_i64()
+                let oy: i64 = (t.uint_span(1u64, h - 2u64) * 20u64).to_i64()
+                .Some(Rect { x: ox, y: oy, w: 20i64, h: 20i64 })
+            } else {
+                .None
+            }
+            let blk: Option<PlacedSegment> = if t.bool() {
+                let by: i64 = (t.pick(h) * 20u64).to_i64()
+                let bx0: i64 = (t.pick(w - 1u64) * 20u64).to_i64()
+                let bx1: i64 = bx0 + 20i64
+                .Some(PlacedSegment {
+                    seg: Segment { a: Point { x: bx0, y: by }, b: Point { x: bx1, y: by } },
+                    edge_start: Point { x: -100i64, y: -100i64 },
+                    edge_end: Point { x: -200i64, y: -200i64 },
+                })
+            } else {
+                .None
+            }
+            GridCase { w, h, sx, sy, tx, ty, obstacle: obs, blocker_seg: blk }
+        },
+        { c =>
+            let xs: Vec<i64> = []
+            for x in 0..c.w { xs.push((x * 20u64).to_i64()) }
+            let ys: Vec<i64> = []
+            for y in 0..c.h { ys.push((y * 20u64).to_i64()) }
+            let src: Point = Point { x: xs[c.sx], y: ys[c.sy] }
+            let dst: Point = Point { x: xs[c.tx], y: ys[c.ty] }
+            let obstacles: Vec<Rect> = match c.obstacle {
+                .Some(r) => [r],
+                .None => [],
+            }
+            let placed: Vec<PlacedSegment> = match c.blocker_seg {
+                .Some(p) => [p],
+                .None => [],
+            }
+            let scratch: RouterScratch = RouterScratch.new(c.w * c.h * 5u64)
+            match route_leg_astar(xs, ys, src, dst, obstacles, placed, src, dst, RoutePolicy {}, mut scratch) {
+                .Some(pts) => .Some(polyline_cost(pts, placed, src, dst)),
+                .None => .None,
+            }
+        },
+        { c =>
+            let xs: Vec<i64> = []
+            for x in 0..c.w { xs.push((x * 20u64).to_i64()) }
+            let ys: Vec<i64> = []
+            for y in 0..c.h { ys.push((y * 20u64).to_i64()) }
+            let src: Point = Point { x: xs[c.sx], y: ys[c.sy] }
+            let dst: Point = Point { x: xs[c.tx], y: ys[c.ty] }
+            let obstacles: Vec<Rect> = match c.obstacle {
+                .Some(r) => [r],
+                .None => [],
+            }
+            let placed: Vec<PlacedSegment> = match c.blocker_seg {
+                .Some(p) => [p],
+                .None => [],
+            }
+            route_leg_oracle_cost(xs, ys, src, dst, obstacles, placed, src, dst)
+        },
+    )
+}
+
+/// Fail-first mutation gate: proves our router checks catch planted obstacle-piercing
+/// and broken shared-trunk merging bugs rather than passing vacuously.
+test "mutation gate: router invariants catch planted obstacle and trunk bugs" {
+    let xs: Vec<i64> = [0i64, 20i64, 40i64, 60i64, 80i64]
+    let ys: Vec<i64> = [0i64, 20i64, 40i64]
+    let obs: Vec<Rect> = [Rect { x: 20i64, y: 10i64, w: 40i64, h: 20i64 }]
+    let src: Point = Point { x: 0i64, y: 20i64 }
+    let dst: Point = Point { x: 80i64, y: 20i64 }
+
+    // Mutant 1: disable obstacle avoidance; check that our invariant catches interior piercing.
+    let mutant_obs_proof: verify.Proof<()> = verify.check(.{ name: "obs_gate", seed: 1u64, trials: 4u64 }) { mut t =>
+        let _ = t.pick(1u64)
+        let sc: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
+        let .Some(pts) = route_leg_astar(xs, ys, src, dst, obs, [], src, dst, RoutePolicy { avoid_obstacles: false }, mut sc) else {
+            return false
+        }
+        let ok: bool = true
+        for i in 0..(pts.len() - 1u64) {
+            if (Segment { a: pts[i], b: pts[i + 1u64] }).pierces_rect_interior(obs[0]) {
+                ok = false
+            }
+        }
+        ok
+    }
+
+    // Mutant 2: disable shared-endpoint trunk merging; check that forced detour is caught.
+    let trunk_seg: PlacedSegment = PlacedSegment {
+        seg: Segment { a: Point { x: 40i64, y: 0i64 }, b: Point { x: 40i64, y: 40i64 } },
+        edge_start: Point { x: 40i64, y: 0i64 },
+        edge_end: Point { x: 40i64, y: 40i64 },
+    }
+    let mutant_trunk_proof: verify.Proof<()> = verify.check(.{ name: "trunk_gate", seed: 1u64, trials: 4u64 }) { mut t =>
+        let _ = t.pick(1u64)
+        let sc: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
+        let s2: Point = Point { x: 20i64, y: 20i64 }
+        let d2: Point = Point { x: 40i64, y: 40i64 }
+        let .Some(pts) = route_leg_astar(xs, ys, s2, d2, [], [trunk_seg], s2, d2, RoutePolicy { allow_shared_merge: false }, mut sc) else {
+            return false
+        }
+        // Without trunk merging, entering (40,40) along x=40 is blocked, forcing a longer path.
+        pts.len() >= 2u64 && pts[pts.len() - 2u64].x == 40i64
+    }
+
+    verify.assert_all_break([
+        verify.breaks("disabled_obstacle_avoidance", mutant_obs_proof, .{}),
+        verify.breaks("disabled_trunk_merging", mutant_trunk_proof, .{}),
+    ])
+}
+
+/// Zero-heap-allocation contract on hot geometry predicates.
+@budget(max_heap_allocs: 0)
+priv fn check_hot_geometry_zero_alloc() -> bool {
+    let r: Rect = Rect { x: 100i64, y: 50i64, w: 140i64, h: 60i64 }
+    let s1: Segment = Segment { a: Point { x: 0i64, y: 80i64 }, b: Point { x: 300i64, y: 80i64 } }
+    let s2: Segment = Segment { a: Point { x: 150i64, y: 0i64 }, b: Point { x: 150i64, y: 200i64 } }
+    let s3: Segment = Segment { a: Point { x: 0i64, y: 20i64 }, b: Point { x: 300i64, y: 20i64 } }
+    s1.pierces_rect_interior(r)
+        && !s3.pierces_rect_interior(r)
+        && s1.proper_cross_point(s2) == .Some(Point { x: 150i64, y: 80i64 })
+        && !s1.collinear_overlap_strict(s3)
+}
+
+test "hot geometry predicates allocate zero heap memory" {
+    assert check_hot_geometry_zero_alloc()
+}

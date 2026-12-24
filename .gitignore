@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.wasm
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/jalur
+/jalur.h
+/demo.svg

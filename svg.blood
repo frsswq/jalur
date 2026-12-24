@@ -1,0 +1,169 @@
+namespace jalur
+
+/// Escapes XML special characters for safe SVG text and attributes.
+pub fn escape_xml(s: str) -> str {
+    let out: str = ""
+    let start: u64 = 0u64
+    let n: u64 = s.len()
+    for i in 0..n {
+        let b: u8 = s.byte(i)
+        let esc: Option<str> = if b == 38u8 {
+            .Some("&amp;")
+        } else if b == 60u8 {
+            .Some("&lt;")
+        } else if b == 62u8 {
+            .Some("&gt;")
+        } else if b == 34u8 {
+            .Some("&quot;")
+        } else if b == 39u8 {
+            .Some("&#39;")
+        } else {
+            .None
+        }
+        match esc {
+            .Some(rep) => {
+                if i > start {
+                    out.push(s[start..i])
+                }
+                out.push(rep)
+                start = i + 1u64
+            }
+            .None => {}
+        }
+    }
+    if start < n {
+        out.push(s[start..n])
+    }
+    out
+}
+
+/// Builds an SVG path string for a routed orthogonal polyline, drawing semicircular jump-hop
+/// arcs over interior crossings on horizontal segments.
+priv fn build_edge_path(e: RoutedEdge) -> str {
+    if e.points.len() < 2u64 { return "" }
+    let p0: Point = e.points[0]
+    let out: str = "M ${p0.x} ${p0.y}"
+    let hop_r: i64 = 6i64
+
+    for i in 0..(e.points.len() - 1u64) {
+        let a: Point = e.points[i]
+        let c: Point = e.points[i + 1u64]
+        let seg: Segment = Segment { a, b: c }
+
+        if seg.is_horizontal() && !e.hops.is_empty() {
+            let going_right: bool = c.x > a.x
+            let x_lo: i64 = min_i64(a.x, c.x)
+            let x_hi: i64 = max_i64(a.x, c.x)
+            let seg_hops: Vec<i64> = []
+            for h in e.hops {
+                if h.y == a.y && h.x > x_lo + hop_r && h.x < x_hi - hop_r {
+                    seg_hops.push(h.x)
+                }
+            }
+            seg_hops.sort()
+            if !going_right {
+                seg_hops.reverse()
+            }
+            for hx in seg_hops {
+                let before_x: i64 = if going_right { hx - hop_r } else { hx + hop_r }
+                let after_x: i64 = if going_right { hx + hop_r } else { hx - hop_r }
+                let sweep: str = if going_right { "1" } else { "0" }
+                out.push(" L ${before_x} ${a.y} A ${hop_r} ${hop_r} 0 0 ${sweep} ${after_x} ${a.y}")
+            }
+        }
+
+        out.push(" L ${c.x} ${c.y}")
+    }
+
+    out
+}
+
+/// Renders one ISO 5807 flowchart node as SVG elements.
+priv fn render_node_svg(nd: LayoutNode, mut out: str) {
+    let r: Rect = nd.rect
+    let cx: i64 = r.x + r.w / 2i64
+    let cy: i64 = r.y + r.h / 2i64
+    let label: str = escape_xml(nd.label)
+
+    out.push("  <g data-node-id=\"${escape_xml(nd.id)}\">\n")
+
+    match nd.kind {
+        NodeKind.Start => {
+            let rx: i64 = r.h / 2i64
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#ecfdf5\" stroke=\"#047857\" stroke-width=\"2\"/>\n")
+        }
+        NodeKind.End => {
+            let rx: i64 = r.h / 2i64
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#fef2f2\" stroke=\"#b91c1c\" stroke-width=\"2\"/>\n")
+        }
+        NodeKind.Process => {
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Decision => {
+            let x_r: i64 = r.x + r.w
+            let y_b: i64 = r.y + r.h
+            out.push("    <polygon points=\"${cx},${r.y} ${x_r},${cy} ${cx},${y_b} ${r.x},${cy}\" fill=\"#fffbeb\" stroke=\"#b45309\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Document => {
+            let x_r: i64 = r.x + r.w
+            let y_wave: i64 = r.y + r.h - 8i64
+            let q3: i64 = r.x + (r.w * 3i64) / 4i64
+            let y_lo: i64 = r.y + r.h - 14i64
+            out.push("    <path d=\"M ${r.x} ${r.y} H ${x_r} V ${y_wave} Q ${q3} ${y_lo} ${cx} ${y_wave} T ${r.x} ${y_wave} Z\" fill=\"#eff6ff\" stroke=\"#1d4ed8\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Connector => {
+            let rad: i64 = min_i64(r.w, r.h) / 2i64
+            out.push("    <circle cx=\"${cx}\" cy=\"${cy}\" r=\"${rad}\" fill=\"#f5f3ff\" stroke=\"#6d28d9\" stroke-width=\"2\"/>\n")
+        }
+    }
+
+    out.push("    <text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"12\" font-weight=\"500\" fill=\"#0f172a\">${label}</text>\n  </g>\n")
+}
+
+/// Renders a complete `LayoutResult` into a standalone SVG 1.1 document.
+pub fn render_svg(layout: LayoutResult) -> str {
+    let title: str = escape_xml(layout.title)
+    let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${layout.width}\" height=\"${layout.height}\" viewBox=\"0 0 ${layout.width} ${layout.height}\">\n"
+    out.push("  <defs>\n")
+    out.push("    <marker id=\"jalur-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">\n")
+    out.push("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#334155\"/>\n")
+    out.push("    </marker>\n")
+    out.push("  </defs>\n")
+    out.push("  <rect x=\"0\" y=\"0\" width=\"${layout.width}\" height=\"${layout.height}\" fill=\"#f8fafc\"/>\n")
+    out.push("  <text x=\"28\" y=\"34\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"18\" font-weight=\"700\" fill=\"#0f172a\">${title}</text>\n")
+
+    for l in layout.lanes {
+        let fill: str = if l.index % 2u64 == 0u64 { "#ffffff" } else { "#f1f5f9" }
+        let hdr: Rect = l.header
+        let cnt: Rect = l.content
+        let hcx: i64 = hdr.x + hdr.w / 2i64
+        let hcy: i64 = hdr.y + hdr.h / 2i64
+        out.push("  <g data-lane-id=\"${escape_xml(l.id)}\">\n")
+        out.push("    <rect x=\"${hdr.x}\" y=\"${hdr.y}\" width=\"${hdr.w}\" height=\"${hdr.h}\" fill=\"#e2e8f0\" stroke=\"#94a3b8\" stroke-width=\"1.25\"/>\n")
+        out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${fill}\" stroke=\"#94a3b8\" stroke-width=\"1.25\"/>\n")
+        out.push("    <text x=\"${hcx}\" y=\"${hcy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"13\" font-weight=\"600\" fill=\"#1e293b\">${escape_xml(l.title)}</text>\n")
+        out.push("  </g>\n")
+    }
+
+    for e in layout.edges {
+        let d: str = build_edge_path(e)
+        out.push("  <g data-edge-id=\"${escape_xml(e.id)}\">\n")
+        out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1.75\" stroke-linejoin=\"round\" marker-end=\"url(#jalur-arrow)\"/>\n")
+        if !e.label.is_empty() && e.points.len() >= 2u64 {
+            let mid_idx: u64 = (e.points.len() - 1u64) / 2u64
+            let a: Point = e.points[mid_idx]
+            let b: Point = e.points[mid_idx + 1u64]
+            let lx: i64 = (a.x + b.x) / 2i64
+            let ly: i64 = (a.y + b.y) / 2i64 - 8i64
+            out.push("    <text x=\"${lx}\" y=\"${ly}\" text-anchor=\"middle\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#475569\">${escape_xml(e.label)}</text>\n")
+        }
+        out.push("  </g>\n")
+    }
+
+    for nd in layout.nodes {
+        render_node_svg(nd, mut out)
+    }
+
+    out.push("</svg>\n")
+    out
+}

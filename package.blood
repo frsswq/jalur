@@ -1,0 +1,9 @@
+Package {
+    name: "jalur"
+    version: "0.1.0"
+    entry: "jalur.main"
+    ffi: Ffi {
+        symbols: ["jalur_*"]
+    }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
