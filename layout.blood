@@ -117,6 +117,15 @@ pub fn choose_ports(
     (fp, tp)
 }
 
+priv fn node_dimensions(kind: NodeKind, cfg: LayoutConfig) -> (i64, i64) {
+    match kind {
+        NodeKind.Connector => (44i64, 44i64),
+        NodeKind.OffPageConnector => (48i64, 48i64),
+        NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
+        _ => (cfg.node_w, cfg.node_h),
+    }
+}
+
 /// Computes deterministic swimlane bounds, collision-free node rectangles, and routed edges.
 pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
     let lane_count: u64 = spec.lanes.len()
@@ -194,11 +203,7 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
                 let col_idx: u64 = cols[i]
                 let slot_idx: u64 = node_slots[i]
 
-                let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
-                    NodeKind.Connector => (44i64, 44i64),
-                    NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
-                    _ => (cfg.node_w, cfg.node_h),
-                }
+                let (nw, nh): (i64, i64) = node_dimensions(spec.nodes[i].kind, cfg)
 
                 let cell_x: i64 = content_x + cfg.lane_pad_x + col_idx.to_i64() * cfg.cell_w
                 let lane_top: i64 = if lane_count > 0u64 {
@@ -260,11 +265,7 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
                 let col_idx: u64 = cols[i]
                 let slot_idx: u64 = node_slots[i]
 
-                let (nw, nh): (i64, i64) = match spec.nodes[i].kind {
-                    NodeKind.Connector => (44i64, 44i64),
-                    NodeKind.Decision => (cfg.node_w, cfg.node_h + 8i64),
-                    _ => (cfg.node_w, cfg.node_h),
-                }
+                let (nw, nh): (i64, i64) = node_dimensions(spec.nodes[i].kind, cfg)
 
                 let lane_left: i64 = if lane_count > 0u64 {
                     layout_lanes[lane_idx].content.x
@@ -302,6 +303,7 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
 
     LayoutResult {
         title: spec.title.clone(),
+        crossing_style: spec.crossing_style,
         width: canvas_w,
         height: canvas_h,
         lanes: layout_lanes,

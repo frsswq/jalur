@@ -37,20 +37,23 @@ pub fn escape_xml(s: str) -> str {
     out
 }
 
-/// Builds an SVG path string for a routed orthogonal polyline, drawing semicircular jump-hop
-/// arcs over interior crossings on horizontal segments.
-priv fn build_edge_path(e: RoutedEdge) -> str {
+/// Builds an SVG path string for a routed orthogonal polyline.
+/// Under `CrossingStyle.IsoStraight` (ISO 5807:1985 clause 10.2.2), perpendicular crossings
+/// render as clean straight lines; under `CrossingStyle.JumpHop`, horizontal segments draw
+/// semicircular jump-hop arcs over interior crossings.
+priv fn build_edge_path(e: RoutedEdge, crossing_style: CrossingStyle) -> str {
     if e.points.len() < 2u64 { return "" }
     let p0: Point = e.points[0]
     let out: str = "M ${p0.x} ${p0.y}"
     let hop_r: i64 = 6i64
+    let draw_hops: bool = crossing_style is .JumpHop
 
     for i in 0..(e.points.len() - 1u64) {
         let a: Point = e.points[i]
         let c: Point = e.points[i + 1u64]
         let seg: Segment = Segment { a, b: c }
 
-        if seg.is_horizontal() && !e.hops.is_empty() {
+        if draw_hops && seg.is_horizontal() && !e.hops.is_empty() {
             let going_right: bool = c.x > a.x
             let x_lo: i64 = min_i64(a.x, c.x)
             let x_hi: i64 = max_i64(a.x, c.x)
@@ -78,49 +81,146 @@ priv fn build_edge_path(e: RoutedEdge) -> str {
     out
 }
 
-/// Renders one ISO 5807 flowchart node as SVG elements.
+/// Computes label placement coordinates for an edge.
+/// For Decision exits (ISO 5807 clause 10.3.2), anchors near the exiting branch;
+/// otherwise centers on the middle polyline segment.
+priv fn edge_label_position(e: RoutedEdge) -> Point {
+    if e.from_kind is .Decision {
+        let a: Point = e.points[0]
+        let b: Point = e.points[1]
+        let seg: Segment = Segment { a, b }
+        if seg.length() >= 36i64 || e.points.len() == 2u64 {
+            let lx: i64 = if seg.is_horizontal() {
+                if b.x > a.x { a.x + 26i64 } else { a.x - 26i64 }
+            } else {
+                a.x + 18i64
+            }
+            let ly: i64 = if seg.is_horizontal() {
+                a.y - 10i64
+            } else if b.y > a.y {
+                a.y + 18i64
+            } else {
+                a.y - 14i64
+            }
+            return Point { x: lx, y: ly }
+        }
+        let c: Point = e.points[2]
+        return Point { x: (b.x + c.x) / 2i64, y: (b.y + c.y) / 2i64 - 8i64 }
+    }
+    let mid_idx: u64 = (e.points.len() - 1u64) / 2u64
+    let a: Point = e.points[mid_idx]
+    let b: Point = e.points[mid_idx + 1u64]
+    Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 - 8i64 }
+}
+
+priv fn iso5807_kind_name(kind: NodeKind) -> str {
+    match kind {
+        NodeKind.Start => "Start",
+        NodeKind.End => "End",
+        NodeKind.Process => "Process",
+        NodeKind.Decision => "Decision",
+        NodeKind.Document => "Document",
+        NodeKind.Data => "Data",
+        NodeKind.Subprocess => "Subprocess",
+        NodeKind.ManualOperation => "ManualOperation",
+        NodeKind.Database => "Database",
+        NodeKind.Connector => "Connector",
+        NodeKind.OffPageConnector => "OffPageConnector",
+        NodeKind.Annotation => "Annotation",
+    }
+}
+
+/// Renders one ISO 5807:1985 flowchart node as SVG elements.
 priv fn render_node_svg(nd: LayoutNode, mut out: str) {
     let r: Rect = nd.rect
     let cx: i64 = r.x + r.w / 2i64
     let cy: i64 = r.y + r.h / 2i64
+    let x_r: i64 = r.x + r.w
+    let y_b: i64 = r.y + r.h
     let label: str = escape_xml(nd.label)
 
-    out.push("  <g data-node-id=\"${escape_xml(nd.id)}\">\n")
+    out.push("  <g data-node-id=\"${escape_xml(nd.id)}\" data-iso5807-kind=\"${iso5807_kind_name(nd.kind)}\">\n")
 
     match nd.kind {
         NodeKind.Start => {
+            // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#ecfdf5\" stroke=\"#047857\" stroke-width=\"2\"/>\n")
         }
         NodeKind.End => {
+            // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"#fef2f2\" stroke=\"#b91c1c\" stroke-width=\"2\"/>\n")
         }
         NodeKind.Process => {
-            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
+            // ISO 5807 clause 9.2.1: Process (sharp 90-degree rectangle).
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#ffffff\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Decision => {
-            let x_r: i64 = r.x + r.w
-            let y_b: i64 = r.y + r.h
+            // ISO 5807 clause 9.2.6: Decision (diamond).
             out.push("    <polygon points=\"${cx},${r.y} ${x_r},${cy} ${cx},${y_b} ${r.x},${cy}\" fill=\"#fffbeb\" stroke=\"#b45309\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Document => {
-            let x_r: i64 = r.x + r.w
-            let y_wave: i64 = r.y + r.h - 8i64
+            // ISO 5807 clause 9.1.4: Document (wavy-bottom rectangle).
+            let y_wave: i64 = y_b - 8i64
             let q3: i64 = r.x + (r.w * 3i64) / 4i64
-            let y_lo: i64 = r.y + r.h - 14i64
+            let y_lo: i64 = y_b - 14i64
             out.push("    <path d=\"M ${r.x} ${r.y} H ${x_r} V ${y_wave} Q ${q3} ${y_lo} ${cx} ${y_wave} T ${r.x} ${y_wave} Z\" fill=\"#eff6ff\" stroke=\"#1d4ed8\" stroke-width=\"1.75\"/>\n")
         }
+        NodeKind.Data => {
+            // ISO 5807 clause 9.1.1: Data / Input-Output (parallelogram).
+            let skew: i64 = 12i64
+            let tl_x: i64 = r.x + skew
+            let br_x: i64 = x_r - skew
+            out.push("    <polygon points=\"${tl_x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${r.x},${y_b}\" fill=\"#f0f9ff\" stroke=\"#0369a1\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Subprocess => {
+            // ISO 5807 clause 9.2.2: Predefined Process (double vertical side bars).
+            let bar_l: i64 = r.x + 12i64
+            let bar_r: i64 = x_r - 12i64
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#f8fafc\" stroke=\"#1e293b\" stroke-width=\"1.75\"/>\n")
+            out.push("    <line x1=\"${bar_l}\" y1=\"${r.y}\" x2=\"${bar_l}\" y2=\"${y_b}\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>\n")
+            out.push("    <line x1=\"${bar_r}\" y1=\"${r.y}\" x2=\"${bar_r}\" y2=\"${y_b}\" stroke=\"#1e293b\" stroke-width=\"1.5\"/>\n")
+        }
+        NodeKind.ManualOperation => {
+            // ISO 5807 clause 9.2.3: Manual Operation (inverted trapezoid).
+            let inset: i64 = 12i64
+            let bl_x: i64 = r.x + inset
+            let br_x: i64 = x_r - inset
+            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${bl_x},${y_b}\" fill=\"#fff7ed\" stroke=\"#c2410c\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Database => {
+            // ISO 5807 clause 9.1.7: Stored Data / Direct-Access Storage (cylinder).
+            let rx: i64 = r.w / 2i64
+            let ry: i64 = 8i64
+            let top_y: i64 = r.y + ry
+            let bot_y: i64 = y_b - ry
+            out.push("    <path d=\"M ${r.x} ${top_y} V ${bot_y} A ${rx} ${ry} 0 0 0 ${x_r} ${bot_y} V ${top_y} Z\" fill=\"#f0fdf4\" stroke=\"#15803d\" stroke-width=\"1.75\"/>\n")
+            out.push("    <ellipse cx=\"${cx}\" cy=\"${top_y}\" rx=\"${rx}\" ry=\"${ry}\" fill=\"#dcfce7\" stroke=\"#15803d\" stroke-width=\"1.75\"/>\n")
+        }
         NodeKind.Connector => {
+            // ISO 5807 clause 9.4.1: On-page Connector (circle).
             let rad: i64 = min_i64(r.w, r.h) / 2i64
             out.push("    <circle cx=\"${cx}\" cy=\"${cy}\" r=\"${rad}\" fill=\"#f5f3ff\" stroke=\"#6d28d9\" stroke-width=\"2\"/>\n")
         }
+        NodeKind.OffPageConnector => {
+            // Off-page continuation connector (home-plate pentagon).
+            let shoulder_y: i64 = r.y + (r.h * 3i64) / 5i64
+            out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${x_r},${shoulder_y} ${cx},${y_b} ${r.x},${shoulder_y}\" fill=\"#fdf4ff\" stroke=\"#a21caf\" stroke-width=\"1.75\"/>\n")
+        }
+        NodeKind.Annotation => {
+            // ISO 5807 clause 9.3.2: Annotation (open bracket).
+            let cap_x: i64 = r.x + 14i64
+            out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"#f8fafc\" fill-opacity=\"0.85\" stroke=\"none\"/>\n")
+            out.push("    <path d=\"M ${cap_x} ${r.y} H ${r.x} V ${y_b} H ${cap_x}\" fill=\"none\" stroke=\"#64748b\" stroke-width=\"1.75\"/>\n")
+        }
     }
 
-    out.push("    <text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"12\" font-weight=\"500\" fill=\"#0f172a\">${label}</text>\n  </g>\n")
+    let text_y: i64 = if nd.kind is .Database { cy + 4i64 } else { cy }
+    out.push("    <text x=\"${cx}\" y=\"${text_y}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"12\" font-weight=\"500\" fill=\"#0f172a\">${label}</text>\n  </g>\n")
 }
 
-/// Renders a complete `LayoutResult` into a standalone SVG 1.1 document.
+/// Renders a complete `LayoutResult` into a standalone ISO 5807:1985 SVG 1.1 document.
 pub fn render_svg(layout: LayoutResult) -> str {
     let title: str = escape_xml(layout.title)
     let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${layout.width}\" height=\"${layout.height}\" viewBox=\"0 0 ${layout.width} ${layout.height}\">\n"
@@ -146,16 +246,24 @@ pub fn render_svg(layout: LayoutResult) -> str {
     }
 
     for e in layout.edges {
-        let d: str = build_edge_path(e)
+        let d: str = build_edge_path(e, layout.crossing_style)
         out.push("  <g data-edge-id=\"${escape_xml(e.id)}\">\n")
-        out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1.75\" stroke-linejoin=\"round\" marker-end=\"url(#jalur-arrow)\"/>\n")
+        match e.kind {
+            EdgeKind.Flow => {
+                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1.75\" stroke-linejoin=\"round\" marker-end=\"url(#jalur-arrow)\"/>\n")
+            }
+            EdgeKind.Annotation => {
+                out.push("    <path d=\"${d}\" fill=\"none\" stroke=\"#64748b\" stroke-width=\"1.5\" stroke-dasharray=\"5,4\" stroke-linejoin=\"round\"/>\n")
+            }
+        }
         if !e.label.is_empty() && e.points.len() >= 2u64 {
-            let mid_idx: u64 = (e.points.len() - 1u64) / 2u64
-            let a: Point = e.points[mid_idx]
-            let b: Point = e.points[mid_idx + 1u64]
-            let lx: i64 = (a.x + b.x) / 2i64
-            let ly: i64 = (a.y + b.y) / 2i64 - 8i64
-            out.push("    <text x=\"${lx}\" y=\"${ly}\" text-anchor=\"middle\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#475569\">${escape_xml(e.label)}</text>\n")
+            let pos: Point = edge_label_position(e)
+            let esc_lbl: str = escape_xml(e.label)
+            let est_w: i64 = (e.label.len().to_i64() * 7i64) + 10i64
+            let box_x: i64 = pos.x - est_w / 2i64
+            let box_y: i64 = pos.y - 11i64
+            out.push("    <rect x=\"${box_x}\" y=\"${box_y}\" width=\"${est_w}\" height=\"15\" rx=\"3\" fill=\"#ffffff\" fill-opacity=\"0.9\"/>\n")
+            out.push("    <text x=\"${pos.x}\" y=\"${pos.y}\" text-anchor=\"middle\" font-family=\"Inter, system-ui, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#475569\">${esc_lbl}</text>\n")
         }
         out.push("  </g>\n")
     }

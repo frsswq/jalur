@@ -1,6 +1,17 @@
 namespace jalur
 
-/// Validates structural integrity and ISO 5807 flowchart conventions on `spec`.
+priv fn is_connector_kind(kind: NodeKind) -> bool {
+    kind is .Connector | .OffPageConnector
+}
+
+priv fn connector_group_key(kind: NodeKind, label: str) -> str {
+    match kind {
+        NodeKind.OffPageConnector => "off:${label}",
+        _ => "on:${label}",
+    }
+}
+
+/// Validates structural integrity and strict ISO 5807:1985 flowchart conformance on `spec`.
 pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
     let issues: Vec<ValidationIssue> = []
     let lane_count: u64 = spec.lanes.len()
@@ -16,8 +27,8 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
 
     let seen_nodes: Set<str> = Set.new<str>()
     let start_indices: Vec<u64> = []
-    let has_end: bool = false
-    let connector_counts: Map<str, u64> = Map.new<str, u64>()
+    let end_indices: Vec<u64> = []
+    let flow_node_count: u64 = 0u64
 
     for i in 0..node_count {
         let nd: NodeSpec = spec.nodes[i].clone()
@@ -35,19 +46,19 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
                 message: "node '${nd.id}' references lane ${nd.lane} >= ${lane_count}",
             })
         }
+        if !(nd.kind is .Annotation) {
+            flow_node_count += 1u64
+        }
         match nd.kind {
             NodeKind.Start => start_indices.push(i),
-            NodeKind.End => { has_end = true },
-            NodeKind.Connector => {
-                let prev: u64 = connector_counts.get_cloned(nd.label) ?? 0u64
-                connector_counts.insert(nd.label.clone(), prev + 1u64)
-            }
+            NodeKind.End => end_indices.push(i),
             _ => {}
         }
     }
 
-    let out_degree: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
-    let in_degree: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+    let flow_out: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+    let flow_in: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
+    let ann_links: Vec<u64> = Vec.filled<u64>(node_count, 0u64)
 
     for e in spec.edges {
         if e.from >= node_count || e.to >= node_count {
@@ -56,57 +67,167 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
                 severity: Severity.Error,
                 message: "edge '${e.id}' references missing node (${e.from} -> ${e.to})",
             })
+        } else if e.from == e.to {
+            issues.push(ValidationIssue {
+                code: "iso5807_self_loop",
+                severity: Severity.Error,
+                message: "ISO 5807: edge '${e.id}' is a self-loop on node ${e.from}",
+            })
         } else {
-            out_degree[e.from] = out_degree[e.from] + 1u64
-            in_degree[e.to] = in_degree[e.to] + 1u64
-            if e.from == e.to {
+            let from_ann: bool = spec.nodes[e.from].kind is .Annotation
+            let to_ann: bool = spec.nodes[e.to].kind is .Annotation
+            if from_ann || to_ann {
+                if from_ann { ann_links[e.from] = ann_links[e.from] + 1u64 }
+                if to_ann { ann_links[e.to] = ann_links[e.to] + 1u64 }
+            } else {
+                flow_out[e.from] = flow_out[e.from] + 1u64
+                flow_in[e.to] = flow_in[e.to] + 1u64
+                if spec.nodes[e.from].kind is .Decision && e.label.trim().is_empty() {
+                    let from_id: str = spec.nodes[e.from].id.clone()
+                    issues.push(ValidationIssue {
+                        code: "iso5807_decision_unlabeled_branch",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 10.3.2: outgoing edge '${e.id}' from decision '${from_id}' must carry a branch label",
+                    })
+                }
+            }
+        }
+    }
+
+    // ISO 5807 clause 9.4.2: entry and exit terminators.
+    if flow_node_count > 0u64 && start_indices.is_empty() {
+        issues.push(ValidationIssue {
+            code: "iso5807_missing_start",
+            severity: Severity.Error,
+            message: "ISO 5807 clause 9.4.2: flowchart must include a Start terminator",
+        })
+    }
+    if flow_node_count > 0u64 && end_indices.is_empty() {
+        issues.push(ValidationIssue {
+            code: "iso5807_missing_end",
+            severity: Severity.Error,
+            message: "ISO 5807 clause 9.4.2: flowchart must include an End terminator",
+        })
+    }
+
+    // Track paired connector counts and out/in roles per connector group.
+    let conn_total: Map<str, u64> = Map.new<str, u64>()
+    let conn_out: Map<str, u64> = Map.new<str, u64>()
+    let conn_in: Map<str, u64> = Map.new<str, u64>()
+    let conn_labels: Map<str, str> = Map.new<str, str>()
+
+    for i in 0..node_count {
+        let id: str = spec.nodes[i].id.clone()
+        let kind: NodeKind = spec.nodes[i].kind
+        match kind {
+            NodeKind.Start => {
+                if flow_in[i] > 0u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_start_incoming",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.4.2: Start terminator '${id}' must not have incoming flow edges",
+                    })
+                }
+                if flow_out[i] == 0u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_start_no_outgoing",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.4.2: Start terminator '${id}' must have at least one outgoing flow edge",
+                    })
+                }
+            }
+            NodeKind.End => {
+                if flow_out[i] > 0u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_end_outgoing",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.4.2: End terminator '${id}' must not have outgoing flow edges",
+                    })
+                }
+                if flow_in[i] == 0u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_end_no_incoming",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.4.2: End terminator '${id}' must have at least one incoming flow edge",
+                    })
+                }
+            }
+            NodeKind.Decision => {
+                if flow_out[i] < 2u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_decision_branching",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.2.6: decision node '${id}' has ${flow_out[i]} outgoing edge(s), expected >= 2",
+                    })
+                }
+            }
+            NodeKind.Connector | NodeKind.OffPageConnector => {
+                let lbl: str = spec.nodes[i].label.trim()
+                if lbl.is_empty() {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_unlabeled_connector",
+                        severity: Severity.Error,
+                        message: "ISO 5807 clause 9.4.1: connector '${id}' must have a non-empty pairing label",
+                    })
+                } else {
+                    let key: str = connector_group_key(kind, lbl)
+                    let prev_t: u64 = conn_total.get_cloned(key.clone()) ?? 0u64
+                    conn_total.insert(key.clone(), prev_t + 1u64)
+                    conn_labels.insert(key.clone(), lbl.clone())
+
+                    let is_out: bool = flow_in[i] >= 1u64 && flow_out[i] == 0u64
+                    let is_in: bool = flow_in[i] == 0u64 && flow_out[i] >= 1u64
+                    if is_out {
+                        let prev_o: u64 = conn_out.get_cloned(key.clone()) ?? 0u64
+                        conn_out.insert(key, prev_o + 1u64)
+                    } else if is_in {
+                        let prev_i: u64 = conn_in.get_cloned(key.clone()) ?? 0u64
+                        conn_in.insert(key, prev_i + 1u64)
+                    } else {
+                        issues.push(ValidationIssue {
+                            code: "iso5807_connector_direction",
+                            severity: Severity.Error,
+                            message: "ISO 5807 clause 9.4.1: connector '${id}' ('${lbl}') must be exclusively an out-connector (in>=1, out=0) or in-connector (in=0, out>=1)",
+                        })
+                    }
+                }
+            }
+            NodeKind.Annotation => {
+                if ann_links[i] == 0u64 {
+                    issues.push(ValidationIssue {
+                        code: "iso5807_unattached_annotation",
+                        severity: Severity.Warning,
+                        message: "ISO 5807 clause 9.3.2: annotation '${id}' is not linked to any flowchart symbol",
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ISO 5807 clause 9.4.1: connectors must appear in matching out/in pairs.
+    conn_total.for_each { key, count =>
+        let lbl: str = conn_labels.get_cloned(key.clone()) ?? key.clone()
+        if count < 2u64 {
+            issues.push(ValidationIssue {
+                code: "iso5807_unpaired_connector",
+                severity: Severity.Error,
+                message: "ISO 5807 clause 9.4.1: connector '${lbl}' appears ${count} time(s), expected a matching out/in pair",
+            })
+        } else {
+            let outs: u64 = conn_out.get_cloned(key.clone()) ?? 0u64
+            let ins: u64 = conn_in.get_cloned(key.clone()) ?? 0u64
+            if outs == 0u64 || ins == 0u64 {
                 issues.push(ValidationIssue {
-                    code: "self_loop_edge",
-                    severity: Severity.Warning,
-                    message: "edge '${e.id}' is a self-loop on node ${e.from}",
+                    code: "iso5807_connector_direction",
+                    severity: Severity.Error,
+                    message: "ISO 5807 clause 9.4.1: connector group '${lbl}' must contain at least one out-connector and one in-connector",
                 })
             }
         }
     }
 
-    if node_count > 0u64 && start_indices.is_empty() {
-        issues.push(ValidationIssue {
-            code: "iso5807_missing_start",
-            severity: Severity.Warning,
-            message: "ISO 5807 recommends a Start terminator node",
-        })
-    }
-    if node_count > 0u64 && !has_end {
-        issues.push(ValidationIssue {
-            code: "iso5807_missing_end",
-            severity: Severity.Warning,
-            message: "ISO 5807 recommends an End terminator node",
-        })
-    }
-
-    for i in 0..node_count {
-        if spec.nodes[i].kind == NodeKind.Decision && out_degree[i] < 2u64 {
-            let id: str = spec.nodes[i].id.clone()
-            issues.push(ValidationIssue {
-                code: "iso5807_decision_branching",
-                severity: Severity.Warning,
-                message: "decision node '${id}' has ${out_degree[i]} outgoing edge(s), expected >= 2",
-            })
-        }
-    }
-
-    // ISO 5807 clause 9.4.1: circle connectors must carry matching out/in identifiers (count >= 2).
-    connector_counts.for_each { label, count =>
-        if count < 2u64 {
-            issues.push(ValidationIssue {
-                code: "iso5807_unpaired_connector",
-                severity: Severity.Warning,
-                message: "ISO 5807 connector '${label}' appears ${count} time(s), expected an out/in pair",
-            })
-        }
-    }
-
-    // Reachability check from Start nodes via BFS.
+    // Forward reachability from Start nodes via BFS (bridging paired out->in connectors).
     if !start_indices.is_empty() {
         let visited: Vec<bool> = Vec.filled<bool>(node_count, false)
         let queue: Vec<u64> = []
@@ -120,18 +241,89 @@ pub fn validate_diagram(spec: DiagramSpec) -> ValidationReport {
             head += 1u64
             for e in spec.edges {
                 if e.from == cur && e.to < node_count && !visited[e.to] {
-                    visited[e.to] = true
-                    queue.push(e.to)
+                    if !(spec.nodes[e.to].kind is .Annotation) {
+                        visited[e.to] = true
+                        queue.push(e.to)
+                    }
+                }
+            }
+            // Out-connector transfers flow to every matching in-connector with the same kind & label.
+            let ck: NodeKind = spec.nodes[cur].kind
+            if is_connector_kind(ck) && flow_in[cur] >= 1u64 && flow_out[cur] == 0u64 {
+                let clbl: str = spec.nodes[cur].label.trim()
+                if !clbl.is_empty() {
+                    for j in 0..node_count {
+                        if !visited[j]
+                            && spec.nodes[j].kind == ck
+                            && flow_in[j] == 0u64
+                            && flow_out[j] >= 1u64
+                            && spec.nodes[j].label.trim() == clbl
+                        {
+                            visited[j] = true
+                            queue.push(j)
+                        }
+                    }
                 }
             }
         }
         for i in 0..node_count {
-            if !visited[i] {
+            if !(spec.nodes[i].kind is .Annotation) && !visited[i] {
                 let id: str = spec.nodes[i].id.clone()
                 issues.push(ValidationIssue {
-                    code: "unreachable_node",
-                    severity: Severity.Warning,
-                    message: "node '${id}' is unreachable from any Start node",
+                    code: "iso5807_unreachable_node",
+                    severity: Severity.Error,
+                    message: "ISO 5807 clause 10.2: node '${id}' is unreachable from any Start terminator",
+                })
+            }
+        }
+    }
+
+    // Reverse reachability to End nodes via BFS (bridging paired in<-out connectors).
+    if !end_indices.is_empty() {
+        let can_end: Vec<bool> = Vec.filled<bool>(node_count, false)
+        let rqueue: Vec<u64> = []
+        for e_idx in end_indices {
+            can_end[e_idx] = true
+            rqueue.push(e_idx)
+        }
+        let rhead: u64 = 0u64
+        while rhead < rqueue.len() {
+            let cur: u64 = rqueue[rhead]
+            rhead += 1u64
+            for e in spec.edges {
+                if e.to == cur && e.from < node_count && !can_end[e.from] {
+                    if !(spec.nodes[e.from].kind is .Annotation) {
+                        can_end[e.from] = true
+                        rqueue.push(e.from)
+                    }
+                }
+            }
+            // In-connector receives flow from matching out-connectors with the same kind & label.
+            let ck: NodeKind = spec.nodes[cur].kind
+            if is_connector_kind(ck) && flow_in[cur] == 0u64 && flow_out[cur] >= 1u64 {
+                let clbl: str = spec.nodes[cur].label.trim()
+                if !clbl.is_empty() {
+                    for j in 0..node_count {
+                        if !can_end[j]
+                            && spec.nodes[j].kind == ck
+                            && flow_in[j] >= 1u64
+                            && flow_out[j] == 0u64
+                            && spec.nodes[j].label.trim() == clbl
+                        {
+                            can_end[j] = true
+                            rqueue.push(j)
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..node_count {
+            if !(spec.nodes[i].kind is .Annotation) && !can_end[i] {
+                let id: str = spec.nodes[i].id.clone()
+                issues.push(ValidationIssue {
+                    code: "iso5807_dead_end_node",
+                    severity: Severity.Error,
+                    message: "ISO 5807 clause 10.2: node '${id}' has no path to an End terminator",
                 })
             }
         }

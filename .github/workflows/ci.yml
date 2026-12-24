@@ -37,6 +37,8 @@ jobs:
           blood build jalur.main -o ./jalur
           ./jalur demo ./demo.svg
           ./jalur check examples/expense-sop.json
+          ./jalur check examples/iso5807-full.json
+          ./jalur render examples/iso5807-full.json ./iso5807-full.svg
           blood build jalur --emit cdylib --emit-header jalur.h -o libjalur.so
           blood build jalur --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
           ls -lh ./jalur ./libjalur.so ./jalur.h ./jalur.wasm ./demo.svg

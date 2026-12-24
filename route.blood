@@ -561,12 +561,20 @@ pub fn route_all_edges(
             }
         }
 
+        let edge_kind: EdgeKind = if nodes[e.from].kind is .Annotation || nodes[e.to].kind is .Annotation {
+            EdgeKind.Annotation
+        } else {
+            EdgeKind.Flow
+        }
+
         routed.push(RoutedEdge {
             index: i,
             id: e.id.clone(),
             from: e.from,
             to: e.to,
             label: e.label.clone(),
+            kind: edge_kind,
+            from_kind: nodes[e.from].kind,
             from_port: fp,
             to_port: tp,
             start: start_pt,

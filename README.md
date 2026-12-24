@@ -1,11 +1,34 @@
 # jalur
 
-A formally verified swimlane layout engine, orthogonal connector router, and SVG renderer written in [Blood](https://github.com/anomalyco/blood).
+An **ISO 5807:1985 compliant**, formally verified swimlane layout engine, orthogonal connector router, and SVG renderer written in [Blood](https://github.com/anomalyco/blood).
 
 `jalur` (Indonesian for *lane*, *track*, or *route*) pairs with [simpul](https://github.com/frsswq/simpul) to provide a small, fast, portable kernel for cross-functional SOP flowcharts.
 
 > **Status:** Built against Blood `0.0.22` (early pre-alpha).
 > Expect compiler and package changes before Blood `1.0`.
+
+## ISO 5807:1985 compliance
+
+`jalur` implements ISO 5807:1985 documentation symbols, strict conformance validation, and orthogonal flowline rendering as executable invariants.
+Every ISO 5807 rule violation fails validation (`ValidationReport.valid == false`) in both `jalur check` and `jalur_check_json`.
+
+| ISO 5807:1985 Clause | Requirement | How `jalur` enforces it |
+| --- | --- | --- |
+| §9.1.1 Data | Parallelogram for general I/O | `NodeKind.Data` renders a slanted parallelogram |
+| §9.1.4 Document | Wavy-bottom rectangle for documents | `NodeKind.Document` renders a wavy-bottom path |
+| §9.1.7 Stored Data | Cylinder for database / direct-access storage | `NodeKind.Database` renders a cylinder |
+| §9.2.1 Process | Sharp 90-degree rectangle | `NodeKind.Process` renders a sharp-cornered `<rect>` (no rounded corners) |
+| §9.2.2 Predefined Process | Double vertical side-bar rectangle | `NodeKind.Subprocess` renders a sharp `<rect>` with inner vertical bars |
+| §9.2.3 Manual Operation | Inverted trapezoid | `NodeKind.ManualOperation` renders an inverted trapezoid |
+| §9.2.6 Decision | Diamond with `>= 2` branches | `NodeKind.Decision` renders a diamond; validator enforces `out >= 2` |
+| §9.3.2 Annotation | Open bracket linked by dashed line without arrowhead | `NodeKind.Annotation` renders an open bracket; attached edges render `stroke-dasharray="5,4"` with no arrowhead and stay outside flow-degree checks |
+| §9.4.1 Connector | Circle (and off-page pentagon) in matching out/in pairs | `NodeKind.Connector` / `OffPageConnector` require non-empty labels, exclusive out (`in >= 1, out == 0`) or in (`in == 0, out >= 1`) roles, matching pairs, and bridge reachability across matching labels |
+| §9.4.2 Terminator | Stadium / pill for Start and End | `NodeKind.Start` enforces `in == 0, out >= 1`; `NodeKind.End` enforces `in >= 1, out == 0` |
+| §10.2 Flowlines & Crossings | Orthogonal flowlines, forward/reverse reachability, no self-loops, straight non-junction crossings | Strict orthogonal A* routing; BFS reachability from `Start` and reverse reachability to `End` (bridging paired connectors); default `CrossingStyle.IsoStraight` draws straight crossings without bridge arcs |
+| §10.3.2 Branch Labels | Every branch leaving a Decision must be labeled | Validator enforces non-empty labels on every Decision exit (`iso5807_decision_unlabeled_branch`); SVG anchors labels near the exiting branch |
+
+Cross-functional swimlane bands (`Direction.Horizontal` and `Direction.Vertical`) and optional Visio-style semicircular jump-hops (`CrossingStyle.JumpHop`) are layered cleanly as extensions without breaking ISO 5807 symbol or flow semantics.
+See [examples/iso5807-full.json](examples/iso5807-full.json) for a complete 12-symbol diagram passing strict `jalur check`.
 
 ## Problem statement
 
@@ -22,10 +45,10 @@ Fixing one visual rule often breaks another:
 
 ## What `jalur` provides
 
-- **Deterministic swimlane layout (`layout.blood`)**: Assigns cycle-safe column ranks, expands lane heights for stacked cells, and guarantees every node stays inside its assigned swimlane with zero node-to-node overlaps.
-- **Orthogonal A* router (`route.blood`)**: Routes connectors on a visibility grid with reusable generation-stamped buffers, bend penalties, crossing penalties, obstacle avoidance, parallel-track separation, shared-endpoint trunk merging, manual bend preservation, and semicircular jump-hop detection.
-- **ISO 5807 & geometric validator (`validate.blood`)**: Checks structural validity, ISO 5807 conventions (Start/End terminators, Decision branching, paired circle Connectors, reachability), and exhaustive geometric invariants on routed output.
-- **Standalone SVG exporter (`svg.blood`)**: Renders swimlane bands, ISO 5807 shapes, arrowheads, edge labels, and crossing jump-hop arcs with zero external dependencies.
+- **Deterministic swimlane layout (`layout.blood`)**: Supports both horizontal and vertical swimlanes, assigns cycle-safe column ranks, expands lane tracks for stacked cells, and guarantees every node stays inside its assigned swimlane with zero node-to-node overlaps.
+- **Orthogonal A* router (`route.blood`)**: Routes connectors on a visibility grid with reusable generation-stamped buffers, bend penalties, crossing penalties, obstacle avoidance, parallel-track separation, shared-endpoint trunk merging, manual bend preservation, and proper-crossing detection.
+- **Strict ISO 5807:1985 & geometric validator (`validate.blood`)**: Enforces structural validity, strict ISO 5807:1985 rules (Start/End terminator degrees, labeled Decision branches, paired out/in Connectors, forward and reverse reachability, no self-loops), and exhaustive geometric invariants on routed output.
+- **Standalone ISO 5807 SVG exporter (`svg.blood`)**: Renders swimlane bands, all 12 ISO 5807 shapes, arrowheads, dashed annotation links, branch-anchored labels, straight ISO 5807 crossings (default), and optional jump-hop arcs with zero external dependencies.
 - **Interactive editor state machine (`editor_model.blood`)**: Concrete stateful swimlane editor with bounded undo history, formally checked against an abstract specification.
 - **Effect-typed CLI (`main.blood`)**: Runs `demo`, `render`, `layout`, and `check` over explicit `std.sys.Fs` and `std.sys.Stdio` services so CLI workflows are tested in memory with `MemFs`.
 - **C-ABI and WebAssembly exports (`ffi.blood`)**: Exposes `jalur_abi_version`, `jalur_layout_json`, `jalur_render_svg`, and `jalur_check_json` over flat byte slices for `cdylib`, `staticlib`, and `wasm32-unknown-unknown` builds.
@@ -68,7 +91,8 @@ blood test
 blood build jalur.main -o ./jalur
 ./jalur demo sop.svg
 ./jalur check examples/expense-sop.json
-./jalur render examples/expense-sop.json out.svg
+./jalur check examples/iso5807-full.json
+./jalur render examples/iso5807-full.json out.svg
 ./jalur layout examples/expense-sop.json
 
 # Build C-ABI shared library + C header

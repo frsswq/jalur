@@ -1,6 +1,6 @@
-/// `jalur`: formally verified swimlane layout engine, orthogonal connector router,
-/// SVG 1.1 renderer, and interactive editor state machine with zero `unsafe`.
-/// Core layout/routing/rendering/FFI paths are pure; CLI entry uses `Fs`, `Stdio`, and `Env`.
+/// `jalur`: ISO 5807:1985 compliant, formally verified swimlane layout engine,
+/// orthogonal connector router, SVG 1.1 renderer, and interactive editor state machine
+/// with zero `unsafe`. Core layout/routing/rendering/FFI paths are pure; CLI uses `Fs`, `Stdio`, and `Env`.
 Package {
     name: "jalur"
     version: "0.0.1"

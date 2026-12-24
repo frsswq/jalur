@@ -1,0 +1,40 @@
+{
+  "title": "ISO 5807:1985 Full Symbol & Flow Conformance Example",
+  "direction": "Horizontal",
+  "crossing_style": "IsoStraight",
+  "lanes": [
+    { "id": "intake", "title": "Intake" },
+    { "id": "processing", "title": "Processing" },
+    { "id": "archive", "title": "Archive" }
+  ],
+  "nodes": [
+    { "id": "start", "lane": 0, "kind": "Start", "label": "Start", "col": 0 },
+    { "id": "input", "lane": 0, "kind": "Data", "label": "Read Claim", "col": 1 },
+    { "id": "manual", "lane": 0, "kind": "ManualOperation", "label": "Check Paper", "col": 2 },
+    { "id": "decide", "lane": 1, "kind": "Decision", "label": "Valid?", "col": 2 },
+    { "id": "sub", "lane": 1, "kind": "Subprocess", "label": "Run Audit", "col": 3 },
+    { "id": "fix", "lane": 0, "kind": "Process", "label": "Correct Form", "col": 3 },
+    { "id": "c_out", "lane": 1, "kind": "Connector", "label": "A", "col": 4 },
+    { "id": "c_in", "lane": 2, "kind": "Connector", "label": "A", "col": 0 },
+    { "id": "doc", "lane": 2, "kind": "Document", "label": "Issue Receipt", "col": 1 },
+    { "id": "db", "lane": 2, "kind": "Database", "label": "Store Ledger", "col": 2 },
+    { "id": "op_out", "lane": 2, "kind": "OffPageConnector", "label": "P2", "col": 3 },
+    { "id": "op_in", "lane": 2, "kind": "OffPageConnector", "label": "P2", "col": 4 },
+    { "id": "end", "lane": 2, "kind": "End", "label": "Complete", "col": 5 },
+    { "id": "note", "lane": 1, "kind": "Annotation", "label": "Audit Policy", "col": 1 }
+  ],
+  "edges": [
+    { "id": "e1", "from": 0, "to": 1 },
+    { "id": "e2", "from": 1, "to": 2 },
+    { "id": "e3", "from": 2, "to": 3 },
+    { "id": "e4", "from": 3, "to": 4, "label": "Yes" },
+    { "id": "e5", "from": 3, "to": 5, "label": "No" },
+    { "id": "e6", "from": 5, "to": 3, "label": "Resubmit" },
+    { "id": "e7", "from": 4, "to": 6 },
+    { "id": "e8", "from": 7, "to": 8 },
+    { "id": "e9", "from": 8, "to": 9 },
+    { "id": "e10", "from": 9, "to": 10 },
+    { "id": "e11", "from": 11, "to": 12 },
+    { "id": "a1", "from": 4, "to": 13 }
+  ]
+}

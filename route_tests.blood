@@ -109,6 +109,22 @@ test "perpendicular crossing between unrelated edges records exact jump hop" {
     assert violations.is_empty()
     let total_hops: u64 = layout.edges[0].hops.len() + layout.edges[1].hops.len()
     assert total_hops >= 1u64
+
+    // ISO 5807:1985 default renders straight orthogonal crossings without bridge arcs.
+    let svg_iso: str = render_svg(layout)
+    assert !svg_iso.contains(" A 6 6 ")
+
+    // Optional JumpHop style draws semicircular hop arcs over proper crossings.
+    let hop_spec: DiagramSpec = DiagramSpec {
+        title: "Crossing Hops",
+        direction: Direction.Horizontal,
+        crossing_style: CrossingStyle.JumpHop,
+        lanes: spec.lanes.clone(),
+        nodes: spec.nodes.clone(),
+        edges: spec.edges.clone(),
+    }
+    let svg_hop: str = render_svg(layout_diagram(hop_spec, LayoutConfig {}))
+    assert svg_hop.contains(" A 6 6 ")
 }
 
 test "manual bend points survive routing and simplification" {

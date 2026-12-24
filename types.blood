@@ -7,15 +7,51 @@ pub enum Direction {
     Vertical,
 }
 
-/// ISO 5807 flowchart node symbols.
+/// ISO 5807:1985 flowchart node symbols.
 @derive(Copy, Eq, Ord, Hash, Show, std.Json)
 pub enum NodeKind {
+    /// Clause 9.4.2 entry terminator (stadium / pill).
     Start,
+    /// Clause 9.4.2 exit terminator (stadium / pill).
     End,
+    /// Clause 9.2.1 general process step (sharp rectangle).
     Process,
+    /// Clause 9.2.6 decision / branch point (diamond).
     Decision,
+    /// Clause 9.1.4 document input or output (wavy-bottom rectangle).
     Document,
+    /// Clause 9.1.1 general data input or output (parallelogram).
+    Data,
+    /// Clause 9.2.2 predefined process / subprocess (double-bordered rectangle).
+    Subprocess,
+    /// Clause 9.2.3 manual operation (inverted trapezoid).
+    ManualOperation,
+    /// Clause 9.1.7 stored data / database (cylinder).
+    Database,
+    /// Clause 9.4.1 on-page connector (circle, paired out/in by label).
     Connector,
+    /// Off-page continuation connector (pentagon, paired out/in by label).
+    OffPageConnector,
+    /// Clause 9.3.2 descriptive annotation (open bracket, attached by dashed line).
+    Annotation,
+}
+
+/// Visual convention for perpendicular non-junction flowline crossings.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum CrossingStyle {
+    /// ISO 5807:1985 clause 10.2.2 straight orthogonal crossing without bridge arcs.
+    IsoStraight,
+    /// Visio / engineering semicircular jump-hop arc over perpendicular crossings.
+    JumpHop,
+}
+
+/// Semantic role of a routed connector line.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum EdgeKind {
+    /// Standard ISO 5807 solid directional flowline with arrowhead.
+    Flow,
+    /// ISO 5807 clause 9.3.2 dashed annotation link without arrowhead.
+    Annotation,
 }
 
 /// Attachment side on a node bounding box.
@@ -84,6 +120,7 @@ pub struct EdgeSpec {
 pub struct DiagramSpec {
     pub title: str,
     pub direction: Direction = .Horizontal,
+    pub crossing_style: CrossingStyle = .IsoStraight,
     pub lanes: Vec<LaneSpec>,
     pub nodes: Vec<NodeSpec>,
     pub edges: Vec<EdgeSpec>,
@@ -135,6 +172,8 @@ pub struct RoutedEdge {
     pub from: u64,
     pub to: u64,
     pub label: str,
+    pub kind: EdgeKind = .Flow,
+    pub from_kind: NodeKind = .Process,
     pub from_port: PortSide,
     pub to_port: PortSide,
     pub start: Point,
@@ -148,6 +187,7 @@ pub struct RoutedEdge {
 @derive(Eq, Show, std.Json)
 pub struct LayoutResult {
     pub title: str,
+    pub crossing_style: CrossingStyle = .IsoStraight,
     pub width: i64,
     pub height: i64,
     pub lanes: Vec<LayoutLane>,
