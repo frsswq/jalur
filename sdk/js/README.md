@@ -42,5 +42,7 @@ const svg = jalur.renderSvg(spec);
 ## Verification
 
 ```sh
-node test.mjs
+bun test.mjs
 ```
+
+Also runs under Node.js (`node test.mjs`) and modern browsers.

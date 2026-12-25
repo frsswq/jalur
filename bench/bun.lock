@@ -1,0 +1,23 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "jalur-bench",
+      "dependencies": {
+        "@dagrejs/dagre": "3.1.5",
+        "elkjs": "0.12.2",
+        "libavoid-js": "0.5.0",
+      },
+    },
+  },
+  "packages": {
+    "@dagrejs/dagre": ["@dagrejs/dagre@3.1.5", "", { "dependencies": { "@dagrejs/graphlib": "4.1.0" } }, "sha512-KPbJ8C3/hnevW2itK2B9+xXd8lL6Z6zYqQiMWQ1syhSPSpjP//JOAGPz+jK2aJpfdc6JFAF8gAXIZEohacVJrw=="],
+
+    "@dagrejs/graphlib": ["@dagrejs/graphlib@4.1.0", "", {}, "sha512-7oFU4fumrAOl2Rb2Gj9IjxYPyhZNqBd5upBVy/uYjQ3dRaPBccjmgvEeaWTAcFBemhFzUkv6EvPUhCiYrpZIpg=="],
+
+    "elkjs": ["elkjs@0.12.2", "", {}, "sha512-YC42gyUwsOeKWB/EVTr1abEnNhDEoz+qeLshCBufNW0qrJPcxk+/s1lih4Sbke4BOgjficJGvJ2D9jL/QTC/ew=="],
+
+    "libavoid-js": ["libavoid-js@0.5.0", "", {}, "sha512-YCVSiaL8N05nIadQvjlDuS3l0yHX5DoCk4PZTATd4J4J2GbGfmvKTghdHE4qtNKmnDpB6vr9Z0EYCmK9uI2yfg=="],
+  }
+}

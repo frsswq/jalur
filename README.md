@@ -106,7 +106,7 @@ blood build jalur --release --emit cdylib --emit-header jalur.h -o libjalur.so
 
 # Build WebAssembly module and verify the JS/TS SDK
 blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
-node sdk/js/test.mjs
+bun sdk/js/test.mjs
 ```
 
 ## C-ABI, WebAssembly, Schemas & JS/TS SDK

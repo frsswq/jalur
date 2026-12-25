@@ -590,8 +590,11 @@ async function main() {
     ]),
   };
 
+  const runtime = process.versions?.bun
+    ? `Bun v${process.versions.bun}`
+    : `Node.js ${process.version}`;
   console.log("# jalur Router & Layout Benchmark\n");
-  console.log(`- Node.js: ${process.version}`);
+  console.log(`- Runtime: ${runtime}`);
   console.log(`- Platform: ${process.platform} ${process.arch}`);
   console.log(`- jalur.wasm: ${jalurWasm ? `loaded (ABI v${jalurWasm.abiVersion})` : "not built (needs Clang 16+ / wasm-ld)"}`);
   console.log(`- jalur native CLI: ${jalurNative ? "loaded" : "not built (needs Clang 16+ / lld)"}`);
@@ -693,7 +696,12 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main()
+  .then(() => {
+    // elkjs's bundled worker leaves a handle open in Bun; flush stdout before exiting.
+    process.stdout.write("", () => process.exit(0));
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

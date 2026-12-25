@@ -26,7 +26,7 @@ async function resolveWasmModule(source) {
     return WebAssembly.compile(source);
   }
   if (typeof source === "string" || source instanceof URL) {
-    if (typeof process !== "undefined" && process.versions?.node) {
+    if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
       const fs = await import("node:fs");
       const bytes = fs.readFileSync(source);
       return WebAssembly.compile(bytes);
