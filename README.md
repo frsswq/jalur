@@ -9,7 +9,7 @@ An **ISO 5807:1985 compliant**, formally verified swimlane layout engine, orthog
 
 `jalur` (Indonesian for *lane*, *track*, or *route*) pairs with [simpul](https://github.com/frsswq/simpul) to provide a small, fast, portable kernel for cross-functional SOP flowcharts.
 
-> **Status:** Built against Blood `0.0.22` (early pre-alpha).
+> **Status:** Built against Blood `0.0.23` (early pre-alpha).
 > Expect compiler and package changes before Blood `1.0`.
 
 ## ISO 5807:1985 compliance
@@ -77,7 +77,7 @@ Fixing one visual rule often breaks another:
 
 ## Quick start
 
-Install [Blood](https://github.com/anomalyco/blood#get-started) (`0.0.22`+), then run:
+Install [Blood](https://github.com/anomalyco/blood#get-started) (`0.0.23`+), then run:
 
 ```sh
 blood pkg fetch
@@ -136,7 +136,7 @@ See [SECURITY.md](SECURITY.md) for resource bounds, capability isolation, and vu
 - **Bounded formal editor model**: Exhaustive model checking and refinement in `editor_verify_tests.blood` prove invariants over bounded instances (`2` lanes, `2` nodes, `1`-step undo), while `DiagramEditor` tracks pinned bends per edge pair rather than explicit canvas coordinates.
 - **Single-package layout**: Core layout, C-ABI/Wasm exports (`ffi.blood`), and the CLI (`main.blood`) currently share one `package.blood` with `caps: [.Fs, .Stdio, .Env]`.
   If external Blood consumers need a strict `caps: []` library dependency, split the pure core from `jalur.cabi` and the CLI package.
-- **Pre-alpha toolchain**: Built against Blood `0.0.22`; syntax, standard library signatures, and package manifests may change before Blood `1.0`.
+- **Pre-alpha toolchain**: Built against Blood `0.0.23`; syntax, standard library signatures, and package manifests may change before Blood `1.0`.
 
 ## License
 
