@@ -322,7 +322,8 @@ priv fn label_box_clear(box_r: Rect, nodes: Vec<LayoutNode>, placed_boxes: Vec<R
 }
 
 /// Picks a collision-free label anchor point near `edge_label_position(e)` by testing
-/// the primary position and deterministic offsets against node boxes and placed labels.
+/// the primary position, segment quarter/midpoints, and deterministic horizontal/vertical offsets
+/// against all node boxes and previously placed labels.
 priv fn choose_edge_label_pos(
     e: RoutedEdge,
     est_w: i64,
@@ -338,16 +339,56 @@ priv fn choose_edge_label_pos(
         Point { x: base.x - 24i64, y: base.y },
         Point { x: base.x + 24i64, y: base.y + 20i64 },
         Point { x: base.x - 24i64, y: base.y - 18i64 },
+        Point { x: base.x, y: base.y + 34i64 },
+        Point { x: base.x, y: base.y - 32i64 },
     ]
+    let half_w: i64 = est_w / 2i64 + 6i64
     for s_idx in 0..(e.points.len() - 1u64) {
         let a: Point = e.points[s_idx]
         let b: Point = e.points[s_idx + 1u64]
-        candidates.push(Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 - 8i64 })
-        candidates.push(Point { x: (a.x + b.x) / 2i64, y: (a.y + b.y) / 2i64 + 14i64 })
+        let mx: i64 = (a.x + b.x) / 2i64
+        let my: i64 = (a.y + b.y) / 2i64
+        let q1x: i64 = (a.x * 3i64 + b.x) / 4i64
+        let q1y: i64 = (a.y * 3i64 + b.y) / 4i64
+        let q3x: i64 = (a.x + b.x * 3i64) / 4i64
+        let q3y: i64 = (a.y + b.y * 3i64) / 4i64
+        if a.y == b.y {
+            candidates.push(Point { x: mx, y: my - 10i64 })
+            candidates.push(Point { x: mx, y: my + 18i64 })
+            candidates.push(Point { x: q1x, y: q1y - 10i64 })
+            candidates.push(Point { x: q1x, y: q1y + 18i64 })
+            candidates.push(Point { x: q3x, y: q3y - 10i64 })
+            candidates.push(Point { x: q3x, y: q3y + 18i64 })
+            candidates.push(Point { x: mx, y: my - 26i64 })
+            candidates.push(Point { x: mx, y: my + 32i64 })
+        } else {
+            candidates.push(Point { x: mx + half_w, y: my })
+            candidates.push(Point { x: mx - half_w, y: my })
+            candidates.push(Point { x: q1x + half_w, y: q1y })
+            candidates.push(Point { x: q1x - half_w, y: q1y })
+            candidates.push(Point { x: q3x + half_w, y: q3y })
+            candidates.push(Point { x: q3x - half_w, y: q3y })
+            candidates.push(Point { x: mx, y: my - 10i64 })
+            candidates.push(Point { x: mx, y: my + 18i64 })
+        }
     }
     for cand in candidates {
         if label_box_clear(label_box_for(cand, est_w), nodes, placed_boxes) {
             return cand
+        }
+    }
+    // Wide fallback ring around `base` for very dense clusters with long labels.
+    let offsets: Vec<i64> = [36i64, -36i64, 54i64, -54i64, 72i64, -72i64]
+    for dy in offsets {
+        let p: Point = Point { x: base.x, y: base.y + dy }
+        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) {
+            return p
+        }
+    }
+    for dx in offsets {
+        let p: Point = Point { x: base.x + dx, y: base.y }
+        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) {
+            return p
         }
     }
     base

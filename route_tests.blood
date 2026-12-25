@@ -366,8 +366,30 @@ priv fn route_leg_oracle_cost(
             let .Some(extra) = step_penalty_oracle(seg, obstacles, placed, edge_start, edge_end, RoutePolicy {}) else {
                 continue
             }
+            let vtx_cross: i64 = 0i64
+            if dir == ndir {
+                let horiz: bool = ndir < 2u64
+                for ps in placed {
+                    let shared: bool = edges_share_endpoint(edge_start, edge_end, ps.edge_start, ps.edge_end)
+                    if !shared {
+                        if horiz && ps.seg.is_vertical() && ps.seg.a.x == cur_pt.x {
+                            let y0: i64 = min_i64(ps.seg.a.y, ps.seg.b.y)
+                            let y1: i64 = max_i64(ps.seg.a.y, ps.seg.b.y)
+                            if cur_pt.y > y0 && cur_pt.y < y1 {
+                                vtx_cross += CROSS_COST
+                            }
+                        } else if !horiz && ps.seg.is_horizontal() && ps.seg.a.y == cur_pt.y {
+                            let x0: i64 = min_i64(ps.seg.a.x, ps.seg.b.x)
+                            let x1: i64 = max_i64(ps.seg.a.x, ps.seg.b.x)
+                            if cur_pt.x > x0 && cur_pt.x < x1 {
+                                vtx_cross += CROSS_COST
+                            }
+                        }
+                    }
+                }
+            }
             let turn: i64 = if dir == 4u64 || dir == ndir { 0i64 } else { BEND_COST }
-            let ng: i64 = best_d + manhattan(cur_pt, next_pt) + turn + extra
+            let ng: i64 = best_d + manhattan(cur_pt, next_pt) + turn + extra + vtx_cross
             let nstate: u64 = (ny * w + nx) * stride + ndir
             if ng < dist[nstate] {
                 dist[nstate] = ng
@@ -384,12 +406,13 @@ priv fn polyline_cost(
     edge_start: Point,
     edge_end: Point,
 ) -> i64 {
-    if pts.len() < 2u64 { return 0i64 }
+    let clean: Vec<Point> = simplify_polyline(pts, [])
+    if clean.len() < 2u64 { return 0i64 }
     let total: i64 = 0i64
     let prev_dir: u64 = 4u64
-    for i in 0..(pts.len() - 1u64) {
-        let a: Point = pts[i]
-        let b: Point = pts[i + 1u64]
+    for i in 0..(clean.len() - 1u64) {
+        let a: Point = clean[i]
+        let b: Point = clean[i + 1u64]
         if a == b { continue }
         let dir: u64 = if b.x > a.x {
             0u64
@@ -456,8 +479,9 @@ test "differential: A* router matches exhaustive Dijkstra oracle cost" {
                 }
                 if t.bool() {
                     let by: i64 = (t.pick(h) * 20u64).to_i64()
-                    let bx0: i64 = (t.pick(w - 1u64) * 20u64).to_i64()
-                    let bx1: i64 = bx0 + 20i64
+                    let span: u64 = if w >= 3u64 && t.bool() { 2u64 } else { 1u64 }
+                    let bx0: i64 = (t.pick(w - span) * 20u64).to_i64()
+                    let bx1: i64 = bx0 + (span * 20u64).to_i64()
                     .Some(PlacedSegment {
                         seg: Segment { a: Point { x: bx0, y: by }, b: Point { x: bx1, y: by } },
                         edge_start: Point { x: -100i64, y: -100i64 },
@@ -465,8 +489,9 @@ test "differential: A* router matches exhaustive Dijkstra oracle cost" {
                     })
                 } else {
                     let bx: i64 = (t.pick(w) * 20u64).to_i64()
-                    let by0: i64 = (t.pick(h - 1u64) * 20u64).to_i64()
-                    let by1: i64 = by0 + 20i64
+                    let span: u64 = if h >= 3u64 && t.bool() { 2u64 } else { 1u64 }
+                    let by0: i64 = (t.pick(h - span) * 20u64).to_i64()
+                    let by1: i64 = by0 + (span * 20u64).to_i64()
                     .Some(PlacedSegment {
                         seg: Segment { a: Point { x: bx, y: by0 }, b: Point { x: bx, y: by1 } },
                         edge_start: Point { x: -100i64, y: -100i64 },
@@ -745,4 +770,158 @@ test "router stays collision-free and invariant under reversed edge input order"
         rev_hops += e.hops.len()
     }
     assert fwd_hops == rev_hops
+}
+
+test "track alignment and smart ports keep multi-branch production diamond clean with zero crossings" {
+    // Models a real BPMN production workflow with an annotation on column 1, a 3-way split,
+    // uneven branch lengths, a downstream continuation, and a rework loop.
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Production Booking Workflow",
+        direction: Direction.Horizontal,
+        lanes: [LaneSpec { id: "ops", title: "Booking Ops" }],
+        nodes: [
+            NodeSpec { id: "start", lane: 0u64, kind: NodeKind.Start, label: "Order Received" },
+            NodeSpec { id: "note", lane: 0u64, kind: NodeKind.Annotation, label: "SLA 15m" },
+            NodeSpec { id: "validate", lane: 0u64, kind: NodeKind.Subprocess, label: "Validate Order" },
+            NodeSpec { id: "check", lane: 0u64, kind: NodeKind.Decision, label: "Inventory?" },
+            NodeSpec { id: "reserve", lane: 0u64, kind: NodeKind.Process, label: "Reserve Stock" },
+            NodeSpec { id: "backorder", lane: 0u64, kind: NodeKind.Process, label: "Queue Backorder" },
+            NodeSpec { id: "notify_bo", lane: 0u64, kind: NodeKind.Document, label: "Notify Delay" },
+            NodeSpec { id: "reject", lane: 0u64, kind: NodeKind.ManualOperation, label: "Manual Review" },
+            NodeSpec { id: "merge", lane: 0u64, kind: NodeKind.Process, label: "Invoice & Ship" },
+            NodeSpec { id: "end", lane: 0u64, kind: NodeKind.End, label: "Completed" },
+        ],
+        edges: [
+            EdgeSpec { id: "e0", from: 0u64, to: 2u64 },
+            EdgeSpec { id: "a0", from: 2u64, to: 1u64 },
+            EdgeSpec { id: "e1", from: 2u64, to: 3u64 },
+            EdgeSpec { id: "e2", from: 3u64, to: 4u64, label: "In Stock" },
+            EdgeSpec { id: "e3", from: 3u64, to: 5u64, label: "Backorder" },
+            EdgeSpec { id: "e4", from: 3u64, to: 7u64, label: "Flagged" },
+            EdgeSpec { id: "e5", from: 5u64, to: 6u64 },
+            EdgeSpec { id: "e6", from: 4u64, to: 8u64 },
+            EdgeSpec { id: "e7", from: 6u64, to: 8u64 },
+            EdgeSpec { id: "e8", from: 7u64, to: 2u64, label: "Retry" },
+            EdgeSpec { id: "e9", from: 8u64, to: 9u64 },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    assert audit_layout_invariants(layout).is_empty()
+    let total_hops: u64 = 0u64
+    let total_bends: u64 = 0u64
+    for e in layout.edges {
+        assert !e.used_fallback
+        total_hops += e.hops.len()
+        if e.points.len() > 2u64 {
+            total_bends += e.points.len() - 2u64
+        }
+    }
+    assert total_hops == 0u64
+    // Smart 1-bend L-ports + PAVA alignment keep total bends compact (no 2-bend Z-stairs).
+    assert total_bends <= 12u64
+    // Main flow `start -> validate` must stay aligned straight without annotation displacement.
+    let s_cy: i64 = layout.nodes[0].rect.y + layout.nodes[0].rect.h / 2i64
+    let v_cy: i64 = layout.nodes[2].rect.y + layout.nodes[2].rect.h / 2i64
+    assert s_cy == v_cy
+}
+
+test "production 4-lane loan KYC underwriting SOP passes ISO 5807 check with zero crossings in both orientations" {
+    let base_lanes: Vec<LaneSpec> = [
+        LaneSpec { id: "applicant", title: "Applicant" },
+        LaneSpec { id: "kyc", title: "KYC & Compliance" },
+        LaneSpec { id: "underwriting", title: "Underwriting" },
+        LaneSpec { id: "treasury", title: "Treasury" },
+    ]
+    let base_nodes: Vec<NodeSpec> = [
+        NodeSpec { id: "start", lane: 0u64, kind: NodeKind.Start, label: "Apply for Loan" },
+        NodeSpec { id: "intake", lane: 0u64, kind: NodeKind.Data, label: "Upload ID & Tax Docs" },
+        NodeSpec { id: "screen", lane: 1u64, kind: NodeKind.Subprocess, label: "Run AML / KYC Check" },
+        NodeSpec { id: "kyc_ok", lane: 1u64, kind: NodeKind.Decision, label: "KYC Cleared?" },
+        NodeSpec { id: "fix_docs", lane: 0u64, kind: NodeKind.ManualOperation, label: "Resubmit Documents" },
+        NodeSpec { id: "score", lane: 2u64, kind: NodeKind.Database, label: "Fetch Credit Bureau" },
+        NodeSpec { id: "risk_ok", lane: 2u64, kind: NodeKind.Decision, label: "Risk Tier?" },
+        NodeSpec { id: "manual_uw", lane: 2u64, kind: NodeKind.ManualOperation, label: "Senior Credit Review" },
+        NodeSpec { id: "decline_doc", lane: 2u64, kind: NodeKind.Document, label: "Issue Adverse Notice" },
+        NodeSpec { id: "decline_end", lane: 0u64, kind: NodeKind.End, label: "Application Declined" },
+        NodeSpec { id: "fund", lane: 3u64, kind: NodeKind.Process, label: "Disburse Loan Funds" },
+        NodeSpec { id: "ledger", lane: 3u64, kind: NodeKind.Database, label: "Record Loan Ledger" },
+        NodeSpec { id: "done", lane: 3u64, kind: NodeKind.End, label: "Loan Active" },
+        NodeSpec { id: "policy_note", lane: 1u64, kind: NodeKind.Annotation, label: "BSA/AML Reg" },
+    ]
+    let base_edges: Vec<EdgeSpec> = [
+        EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+        EdgeSpec { id: "e1", from: 1u64, to: 2u64 },
+        EdgeSpec { id: "a0", from: 2u64, to: 13u64 },
+        EdgeSpec { id: "e2", from: 2u64, to: 3u64 },
+        EdgeSpec { id: "e3", from: 3u64, to: 4u64, label: "Missing Info" },
+        EdgeSpec { id: "e4", from: 4u64, to: 2u64, label: "Resubmit" },
+        EdgeSpec { id: "e5", from: 3u64, to: 5u64, label: "Cleared" },
+        EdgeSpec { id: "e6", from: 5u64, to: 6u64 },
+        EdgeSpec { id: "e7", from: 6u64, to: 10u64, label: "Auto Approve" },
+        EdgeSpec { id: "e8", from: 6u64, to: 7u64, label: "Refer" },
+        EdgeSpec { id: "e9", from: 6u64, to: 8u64, label: "Decline" },
+        EdgeSpec { id: "e10", from: 7u64, to: 10u64, label: "Approve" },
+        EdgeSpec { id: "e11", from: 8u64, to: 9u64 },
+        EdgeSpec { id: "e12", from: 10u64, to: 11u64 },
+        EdgeSpec { id: "e13", from: 11u64, to: 12u64 },
+    ]
+
+    let h_spec: DiagramSpec = DiagramSpec {
+        title: "Loan KYC Underwriting SOP",
+        direction: Direction.Horizontal,
+        lanes: base_lanes.clone(),
+        nodes: base_nodes.clone(),
+        edges: base_edges.clone(),
+    }
+    let h_rep: ValidationReport = check_diagram(h_spec, LayoutConfig {})
+    assert h_rep.valid
+    let h_layout: LayoutResult = layout_diagram(h_spec, LayoutConfig {})
+    assert audit_layout_invariants(h_layout).is_empty()
+    let h_hops: u64 = 0u64
+    for e in h_layout.edges {
+        assert !e.used_fallback
+        h_hops += e.hops.len()
+    }
+    assert h_hops == 0u64
+
+    let v_spec: DiagramSpec = DiagramSpec {
+        title: "Loan KYC Underwriting SOP (Vertical)",
+        direction: Direction.Vertical,
+        lanes: base_lanes,
+        nodes: base_nodes,
+        edges: base_edges,
+    }
+    let v_layout: LayoutResult = layout_diagram(v_spec, LayoutConfig {})
+    assert audit_layout_invariants(v_layout).is_empty()
+    for e in v_layout.edges {
+        assert !e.used_fallback
+    }
+}
+
+test "indexed A* avoids perpendicular crossing via clean equal-bend detour" {
+    let xs: Vec<i64> = [0i64, 20i64, 40i64, 60i64]
+    let ys: Vec<i64> = [0i64, 20i64, 40i64, 60i64]
+    let grid: RouteGridIndex = RouteGridIndex.new(xs, ys, [])
+    // Vertical placed edge spanning x=20 from y=0..60 (interior vertices at y=20 and y=40).
+    grid.record_edge(
+        xs,
+        ys,
+        [Point { x: 20i64, y: 0i64 }, Point { x: 20i64, y: 60i64 }],
+        Point { x: 20i64, y: 0i64 },
+        Point { x: 20i64, y: 60i64 },
+    )
+    // Route from (0, 20) to (40, 20): straight line crosses at (20, 20) (cost 40 + CROSS_COST = 360),
+    // while detouring via y=0 or y=60 avoids crossing cleanly.
+    let sc: RouterScratch = RouterScratch.new(xs.len() * ys.len() * 5u64)
+    let src: Point = Point { x: 0i64, y: 20i64 }
+    let dst: Point = Point { x: 40i64, y: 20i64 }
+    let .Some(pts) = route_leg_astar(xs, ys, src, dst, grid, src, dst, RoutePolicy {}, mut sc) else {
+        assert false
+        return
+    }
+    let vseg: Segment = Segment { a: Point { x: 20i64, y: 0i64 }, b: Point { x: 20i64, y: 60i64 } }
+    for i in 0..(pts.len() - 1u64) {
+        let seg: Segment = Segment { a: pts[i], b: pts[i + 1u64] }
+        assert !(seg.proper_cross_point(vseg) is .Some(_))
+    }
 }

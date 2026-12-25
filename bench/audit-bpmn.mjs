@@ -35,8 +35,9 @@ function parseArgs(argv) {
       console.log(`Usage: bun audit-bpmn.mjs [options]
 
 Options:
-  --corpora core|all        core = bpmn-auto-layout + omg-miwg (~183 diagrams)
-                            all  = core + camunda/bpmn-for-research (~3,922 diagrams, default)
+  --corpora core|prod|all   core = bpmn-auto-layout + omg-miwg (~183 diagrams)
+                            prod = core + Camunda 7/8, Flowable, SpiffWorkflow, BFH
+                            all  = prod + camunda/bpmn-for-research (default)
   --competitors none|core|all
                             Run libavoid-js + elkjs comparison on subset (default: core)
   --shuffle                 Also test edge-order permutation stability
@@ -78,7 +79,10 @@ function walkBpmnFiles(dir, out = []) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       walkBpmnFiles(full, out);
-    } else if (entry.isFile() && entry.name.endsWith(".bpmn")) {
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".bpmn") || entry.name.endsWith(".bpmn20.xml"))
+    ) {
       out.push(full);
     }
   }
@@ -395,6 +399,49 @@ function loadCorpusEntries(opts) {
       filePath: path.join(miwgRefDir, name),
       snapshotPath: null,
     });
+  }
+
+  if (opts.corpora === "all" || opts.corpora === "prod") {
+    const prodRepos = [
+      {
+        name: "camunda-bpm-examples",
+        url: "https://github.com/camunda/camunda-bpm-examples.git",
+      },
+      {
+        name: "camunda-8-examples",
+        url: "https://github.com/camunda-community-hub/camunda-8-examples.git",
+      },
+      {
+        name: "flowable-examples",
+        url: "https://github.com/flowable/flowable-examples.git",
+      },
+      {
+        name: "spiff-workflow",
+        url: "https://github.com/sartography/SpiffWorkflow.git",
+        sparsePath: "tests/SpiffWorkflow/bpmn/data",
+      },
+      {
+        name: "bfh-corpus",
+        url: "https://github.com/BFH-Process-Digitalization/bpmn-exercise-corpus.git",
+      },
+    ];
+    for (const repo of prodRepos) {
+      const dir = ensureCorpus(repo.name, repo.url, {
+        sparsePath: repo.sparsePath ?? null,
+        refresh: opts.refresh,
+      });
+      const files = walkBpmnFiles(dir).sort();
+      for (const fp of files) {
+        const rel = path.relative(dir, fp).replace(/\.(bpmn|bpmn20\.xml)$/, "");
+        entries.push({
+          corpus: repo.name,
+          isCore: false,
+          name: rel,
+          filePath: fp,
+          snapshotPath: null,
+        });
+      }
+    }
   }
 
   if (opts.corpora === "all") {

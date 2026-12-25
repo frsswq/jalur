@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "title": "Loan KYC & Credit Underwriting SOP",
+  "direction": "Horizontal",
+  "crossing_style": "IsoStraight",
+  "metadata": {
+    "document_id": "SOP-FIN-042",
+    "revision": "3.1",
+    "effective_date": "2026-01-15",
+    "owner": "Credit Operations",
+    "approver": "Chief Risk Officer",
+    "classification": "Internal"
+  },
+  "lanes": [
+    { "id": "applicant", "title": "Applicant" },
+    { "id": "kyc", "title": "KYC & Compliance" },
+    { "id": "underwriting", "title": "Underwriting" },
+    { "id": "treasury", "title": "Treasury" }
+  ],
+  "nodes": [
+    { "id": "start", "lane": 0, "kind": "Start", "label": "Apply for Loan" },
+    { "id": "intake", "lane": 0, "kind": "Data", "label": "Upload ID & Tax Docs" },
+    { "id": "screen", "lane": 1, "kind": "Subprocess", "label": "Run AML / KYC Check" },
+    { "id": "kyc_ok", "lane": 1, "kind": "Decision", "label": "KYC Cleared?" },
+    { "id": "fix_docs", "lane": 0, "kind": "ManualOperation", "label": "Resubmit Documents" },
+    { "id": "score", "lane": 2, "kind": "Database", "label": "Fetch Credit Bureau" },
+    { "id": "risk_ok", "lane": 2, "kind": "Decision", "label": "Risk Tier?" },
+    { "id": "manual_uw", "lane": 2, "kind": "ManualOperation", "label": "Senior Credit Review" },
+    { "id": "decline_doc", "lane": 2, "kind": "Document", "label": "Issue Adverse Notice" },
+    { "id": "decline_end", "lane": 0, "kind": "End", "label": "Application Declined" },
+    { "id": "fund", "lane": 3, "kind": "Process", "label": "Disburse Loan Funds" },
+    { "id": "ledger", "lane": 3, "kind": "Database", "label": "Record Loan Ledger" },
+    { "id": "done", "lane": 3, "kind": "End", "label": "Loan Active" },
+    { "id": "policy_note", "lane": 1, "kind": "Annotation", "label": "BSA/AML Retention" }
+  ],
+  "edges": [
+    { "id": "e0", "from": 0, "to": 1 },
+    { "id": "e1", "from": 1, "to": 2 },
+    { "id": "a0", "from": 2, "to": 13 },
+    { "id": "e2", "from": 2, "to": 3 },
+    { "id": "e3", "from": 3, "to": 4, "label": "Missing Info" },
+    { "id": "e4", "from": 4, "to": 2, "label": "Resubmit" },
+    { "id": "e5", "from": 3, "to": 5, "label": "Cleared" },
+    { "id": "e6", "from": 5, "to": 6 },
+    { "id": "e7", "from": 6, "to": 10, "label": "Auto Approve" },
+    { "id": "e8", "from": 6, "to": 7, "label": "Refer" },
+    { "id": "e9", "from": 6, "to": 8, "label": "Decline" },
+    { "id": "e10", "from": 7, "to": 10, "label": "Approve" },
+    { "id": "e11", "from": 8, "to": 9 },
+    { "id": "e12", "from": 10, "to": 11 },
+    { "id": "e13", "from": 11, "to": 12 }
+  ]
+}

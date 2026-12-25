@@ -20,19 +20,46 @@ pub fn assign_columns(spec: DiagramSpec) -> Vec<u64> {
         return cols
     }
 
-    // Build flat outgoing edge lists preserving original edge order.
-    let head: Vec<i64> = Vec.filled<i64>(n, -1i64)
-    let next_adj: Vec<i64> = Vec.filled<i64>(m, -1i64)
+    // Build deterministic outgoing adjacency lists sorted by destination node index
+    // so cycle-breaking DFS is 100% invariant to input edge order.
+    let valid_edges: Vec<u64> = []
     let raw_in: Vec<u64> = Vec.filled<u64>(n, 0u64)
-    let rev_i: u64 = m
-    while rev_i > 0u64 {
-        rev_i -= 1u64
-        let e: EdgeSpec = spec.edges[rev_i]
+    for i in 0..m {
+        let e: EdgeSpec = spec.edges[i]
         if e.from < n && e.to < n && e.from != e.to {
-            next_adj[rev_i] = head[e.from]
-            head[e.from] = rev_i.to_i64()
+            valid_edges.push(i)
             raw_in[e.to] += 1u64
         }
+    }
+    for k in 1..valid_edges.len() {
+        let key: u64 = valid_edges[k]
+        let key_e: EdgeSpec = spec.edges[key]
+        let pos: u64 = k
+        while pos > 0u64 {
+            let prev: u64 = valid_edges[pos - 1u64]
+            let prev_e: EdgeSpec = spec.edges[prev]
+            let less: bool = key_e.from < prev_e.from
+                || (key_e.from == prev_e.from && key_e.to < prev_e.to)
+                || (key_e.from == prev_e.from && key_e.to == prev_e.to && key < prev)
+            if less {
+                valid_edges[pos] = prev
+                pos -= 1u64
+            } else {
+                break
+            }
+        }
+        valid_edges[pos] = key
+    }
+
+    let head: Vec<i64> = Vec.filled<i64>(n, -1i64)
+    let next_adj: Vec<i64> = Vec.filled<i64>(m, -1i64)
+    let rev_i: u64 = valid_edges.len()
+    while rev_i > 0u64 {
+        rev_i -= 1u64
+        let ei: u64 = valid_edges[rev_i]
+        let e: EdgeSpec = spec.edges[ei]
+        next_adj[ei] = head[e.from]
+        head[e.from] = ei.to_i64()
     }
 
     // Build deterministic DFS root priority:
@@ -156,25 +183,130 @@ pub fn assign_columns(spec: DiagramSpec) -> Vec<u64> {
         }
     }
 
-    // Pull unpinned zero-in-degree sources close to their earliest successor so auxiliary
-    // starts, data objects, and annotations do not pile up in column 0.
-    for u in 0..n {
-        if !pinned[u] && orig_dag_in[u] == 0u64 {
-            let min_succ: u64 = 0u64
-            let has_succ: bool = false
-            let cur: i64 = head[u]
-            while cur >= 0i64 {
-                let e_idx: u64 = cur.to_u64()
-                cur = next_adj[e_idx]
-                if is_back[e_idx] { continue }
-                let v: u64 = spec.edges[e_idx].to
-                if !has_succ || cols[v] < min_succ {
-                    min_succ = cols[v]
-                    has_succ = true
+    // Tighten edge spans on the forward DAG for unpinned nodes without violating
+    // `cols[v] >= cols[u] + 1` or expanding `max_col`.
+    let max_col: u64 = 0u64
+    for i in 0..n {
+        if cols[i] > max_col { max_col = cols[i] }
+    }
+    let col_count: u64 = max_col + 1u64
+    let lane_count: u64 = if spec.lanes.is_empty() { 1u64 } else { spec.lanes.len() }
+    let node_lanes: Vec<u64> = Vec.filled<u64>(n, 0u64)
+    let cell_load: Vec<u64> = Vec.filled<u64>(lane_count * col_count, 0u64)
+    for i in 0..n {
+        let l: u64 = if spec.nodes[i].lane < lane_count { spec.nodes[i].lane } else { lane_count - 1u64 }
+        node_lanes[i] = l
+        cell_load[l * col_count + cols[i]] += 1u64
+    }
+
+    let in_head: Vec<i64> = Vec.filled<i64>(n, -1i64)
+    let in_next: Vec<i64> = Vec.filled<i64>(m, -1i64)
+    for i in 0..m {
+        let e: EdgeSpec = spec.edges[i]
+        if e.from < n && e.to < n && e.from != e.to && !is_back[i] {
+            in_next[i] = in_head[e.to]
+            in_head[e.to] = i.to_i64()
+        }
+    }
+
+    // Two sweeps: reverse topological (pulling branches/sources right toward merges)
+    // followed by forward topological (settling any remaining slack).
+    let topo_len: u64 = queue.len()
+    for sweep in 0..2u64 {
+        let rev: bool = sweep == 0u64
+        for step in 0..topo_len {
+            let u: u64 = if rev { queue[topo_len - 1u64 - step] } else { queue[step] }
+            if pinned[u] { continue }
+
+            let has_pred: bool = false
+            let lo: u64 = 0u64
+            let cur_in: i64 = in_head[u]
+            while cur_in >= 0i64 {
+                let ei: u64 = cur_in.to_u64()
+                cur_in = in_next[ei]
+                let p: u64 = spec.edges[ei].from
+                let req: u64 = cols[p] + 1u64
+                if !has_pred || req > lo {
+                    lo = req
+                    has_pred = true
                 }
             }
-            if has_succ && min_succ > 1u64 {
-                cols[u] = min_succ - 1u64
+
+            let has_succ: bool = false
+            let hi: u64 = max_col
+            let cur_out: i64 = head[u]
+            while cur_out >= 0i64 {
+                let ei: u64 = cur_out.to_u64()
+                cur_out = next_adj[ei]
+                if is_back[ei] { continue }
+                let s: u64 = spec.edges[ei].to
+                if cols[s] == 0u64 {
+                    hi = 0u64
+                    has_succ = true
+                } else {
+                    let lim: u64 = cols[s] - 1u64
+                    if !has_succ || lim < hi {
+                        hi = lim
+                        has_succ = true
+                    }
+                }
+            }
+
+            if !has_succ || lo > hi { continue }
+            let old_c: u64 = cols[u]
+            let ul: u64 = node_lanes[u]
+            let best_c: u64 = old_c
+            let best_score: i64 = 1000000000000i64
+
+            // Evaluate feasible columns [lo..=hi] for minimum weighted edge span
+            // with a gentle tie-breaker against unnecessary cell stacking.
+            let c_start: u64 = lo
+            let c_end: u64 = if hi > max_col { max_col } else { hi }
+            if c_start > c_end { continue }
+            for c in c_start..=c_end {
+                let span: i64 = 0i64
+                let ci_in: i64 = in_head[u]
+                while ci_in >= 0i64 {
+                    let ei: u64 = ci_in.to_u64()
+                    ci_in = in_next[ei]
+                    let p: u64 = spec.edges[ei].from
+                    let d: i64 = abs_i64(c.to_i64() - cols[p].to_i64())
+                    let w: i64 = if node_lanes[p] == ul { 10i64 } else { 8i64 }
+                    span += d * w
+                }
+                let ci_out: i64 = head[u]
+                while ci_out >= 0i64 {
+                    let ei: u64 = ci_out.to_u64()
+                    ci_out = next_adj[ei]
+                    if is_back[ei] { continue }
+                    let s: u64 = spec.edges[ei].to
+                    let d: i64 = abs_i64(cols[s].to_i64() - c.to_i64())
+                    let w: i64 = if node_lanes[s] == ul { 10i64 } else { 8i64 }
+                    span += d * w
+                }
+                let load_raw: u64 = cell_load[ul * col_count + c]
+                let other_load: u64 = if c == old_c && load_raw > 0u64 { load_raw - 1u64 } else { load_raw }
+                let score: i64 = span + other_load.to_i64() * 3i64
+                // On exact ties for zero-in-degree sources, prefer pulling right close to successor.
+                let prefer: bool = if score < best_score {
+                    true
+                } else if score == best_score && !has_pred && c > best_c {
+                    true
+                } else {
+                    false
+                }
+                if prefer {
+                    best_score = score
+                    best_c = c
+                }
+            }
+
+            if best_c != old_c {
+                if cell_load[ul * col_count + old_c] > 0u64 {
+                    cell_load[ul * col_count + old_c] -= 1u64
+                }
+                cell_load[ul * col_count + best_c] += 1u64
+                cols[u] = best_c
             }
         }
     }
@@ -293,14 +425,169 @@ priv fn node_dimensions(kind: NodeKind, label: str, cfg: LayoutConfig) -> (i64, 
     (base.0 + extra_w, base.1 + extra_h)
 }
 
-/// Reorders nodes sharing the same `(lane, col)` cell using 4 alternating forward/backward
-/// integer barycenter sweeps to minimize branch and cross-lane crossings deterministically.
+/// Counts directed crossing inversions for adjacent nodes `(u, v)` in a cell
+/// against neighbors in columns strictly to one side (`look_left` = `< col`, else `> col`).
+priv fn pair_side_crossings(
+    u: u64,
+    v: u64,
+    col: u64,
+    look_left: bool,
+    adj_head: Vec<i64>,
+    adj_next: Vec<i64>,
+    adj_to: Vec<u64>,
+    v_cols: Vec<u64>,
+    y_pos: Vec<i64>,
+) -> (u64, u64) {
+    let uv_cross: u64 = 0u64
+    let vu_cross: u64 = 0u64
+    let cu: i64 = adj_head[u]
+    while cu >= 0i64 {
+        let eu: u64 = cu.to_u64()
+        cu = adj_next[eu]
+        let a: u64 = adj_to[eu]
+        let a_ok: bool = if look_left { v_cols[a] < col } else { v_cols[a] > col }
+        if !a_ok { continue }
+        let ya: i64 = y_pos[a]
+
+        let cv: i64 = adj_head[v]
+        while cv >= 0i64 {
+            let ev: u64 = cv.to_u64()
+            cv = adj_next[ev]
+            let b: u64 = adj_to[ev]
+            let b_ok: bool = if look_left { v_cols[b] < col } else { v_cols[b] > col }
+            if !b_ok { continue }
+            let yb: i64 = y_pos[b]
+            if ya > yb {
+                uv_cross += 1u64
+            } else if ya < yb {
+                vu_cross += 1u64
+            }
+        }
+    }
+    (uv_cross, vu_cross)
+}
+
+/// Evaluates total `(crossings, vertical_displacement)` across all cells for the current `y_pos`.
+priv fn evaluate_slot_order(
+    lane_count: u64,
+    col_count: u64,
+    cell_offsets: Vec<u64>,
+    cell_members: Vec<u64>,
+    adj_head: Vec<i64>,
+    adj_next: Vec<i64>,
+    adj_to: Vec<u64>,
+    v_cols: Vec<u64>,
+    v_lanes: Vec<u64>,
+    y_pos: Vec<i64>,
+) -> (u64, i64) {
+    let crossings: u64 = 0u64
+    let disp: i64 = 0i64
+    for lane in 0..lane_count {
+        for col in 0..col_count {
+            let ci: u64 = lane * col_count + col
+            let start: u64 = cell_offsets[ci]
+            let end: u64 = cell_offsets[ci + 1u64]
+            let len: u64 = end - start
+
+            for k in 0..len {
+                let u: u64 = cell_members[start + k]
+                let cu: i64 = adj_head[u]
+                while cu >= 0i64 {
+                    let eu: u64 = cu.to_u64()
+                    cu = adj_next[eu]
+                    let a: u64 = adj_to[eu]
+                    if v_cols[a] > col && v_lanes[a] == lane {
+                        disp += abs_i64(y_pos[u] - y_pos[a])
+                    }
+                }
+            }
+
+            if len <= 1u64 { continue }
+            for i in 0..len {
+                let u: u64 = cell_members[start + i]
+                for j in (i + 1u64)..len {
+                    let v: u64 = cell_members[start + j]
+                    let r_cr: (u64, u64) = pair_side_crossings(
+                        u, v, col, false, adj_head, adj_next, adj_to, v_cols, y_pos,
+                    )
+                    let l_cr: (u64, u64) = pair_side_crossings(
+                        u, v, col, true, adj_head, adj_next, adj_to, v_cols, y_pos,
+                    )
+                    crossings += r_cr.0 + l_cr.0
+                }
+            }
+        }
+    }
+    (crossings, disp)
+}
+
+/// Solves strictly-increasing integer track alignment `0 <= t[0] < ... < t[len-1] <= max_track`
+/// minimizing squared distance to `want_scaled[k]` (in 1/100 track units) via Pool-Adjacent-Violators.
+priv fn project_strict_tracks(want_scaled: Vec<i64>, max_track: u64) -> Vec<u64> {
+    let len: u64 = want_scaled.len()
+    if len == 0u64 { return [] }
+    let max_z: i64 = if max_track + 1u64 >= len {
+        (max_track + 1u64 - len).to_i64()
+    } else {
+        0i64
+    }
+
+    // Substitute z[k] = t[k] - k so strict t[k] < t[k+1] becomes monotone z[k] <= z[k+1].
+    let blk_sum: Vec<i64> = []
+    let blk_cnt: Vec<i64> = []
+    for k in 0..len {
+        let wk: i64 = want_scaled[k] - k.to_i64() * 100i64
+        blk_sum.push(wk)
+        blk_cnt.push(1i64)
+        while blk_sum.len() >= 2u64 {
+            let last: u64 = blk_sum.len() - 1u64
+            let prev: u64 = last - 1u64
+            if blk_sum[prev] * blk_cnt[last] > blk_sum[last] * blk_cnt[prev] {
+                blk_sum[prev] = blk_sum[prev] + blk_sum[last]
+                blk_cnt[prev] = blk_cnt[prev] + blk_cnt[last]
+                let _ = blk_sum.pop() catch { NotFound { .. } => 0i64 }
+                let _ = blk_cnt.pop() catch { NotFound { .. } => 0i64 }
+            } else {
+                break
+            }
+        }
+    }
+
+    let out: Vec<u64> = Vec.with_capacity<u64>(len)
+    let k_idx: u64 = 0u64
+    for b in 0..blk_sum.len() {
+        let s: i64 = blk_sum[b]
+        let c: i64 = blk_cnt[b]
+        let denom: i64 = c * 100i64
+        let z_val: i64 = if s <= 0i64 {
+            0i64
+        } else {
+            (s + denom / 2i64) / denom
+        }
+        let z_clamped: i64 = if z_val < 0i64 {
+            0i64
+        } else if z_val > max_z {
+            max_z
+        } else {
+            z_val
+        }
+        let rep: u64 = c.to_u64()
+        for _ in 0..rep {
+            out.push((z_clamped + k_idx.to_i64()).to_u64())
+            k_idx += 1u64
+        }
+    }
+    out
+}
+
+/// Reorders nodes sharing the same `(lane, col)` cell using virtual long-edge dummies,
+/// directional Sugiyama barycenter sweeps, exact adjacent-pair transpose refinement,
+/// best-snapshot retention, and PAVA within-lane track alignment to minimize crossings and bends.
 priv fn optimize_cell_slots(
     spec: DiagramSpec,
     cols: Vec<u64>,
     lane_count: u64,
     col_count: u64,
-    cell_counts: Vec<u64>,
     lane_max_slots: Vec<u64>,
     mut node_slots: Vec<u64>,
 ) {
@@ -308,54 +595,174 @@ priv fn optimize_cell_slots(
     let m: u64 = spec.edges.len()
     let total_cells: u64 = lane_count * col_count
 
+    let v_lanes: Vec<u64> = Vec.with_capacity<u64>(n + 64u64)
+    let v_cols: Vec<u64> = Vec.with_capacity<u64>(n + 64u64)
+    let v_is_ann: Vec<bool> = Vec.with_capacity<bool>(n + 64u64)
+    for i in 0..n {
+        let l: u64 = if spec.nodes[i].lane < lane_count { spec.nodes[i].lane } else { lane_count - 1u64 }
+        v_lanes.push(l)
+        v_cols.push(cols[i])
+        v_is_ann.push(spec.nodes[i].kind is .Annotation)
+    }
+
+    // Create virtual dummy nodes along multi-column same-lane forward edges (bounded for DoS safety)
+    // in canonical `(from, to)` edge order so dummy IDs are invariant to edge input order.
+    let sorted_edges: Vec<u64> = []
+    for i in 0..m {
+        let e: EdgeSpec = spec.edges[i]
+        if e.from < n && e.to < n && e.from != e.to {
+            sorted_edges.push(i)
+        }
+    }
+    for k in 1..sorted_edges.len() {
+        let key: u64 = sorted_edges[k]
+        let ke: EdgeSpec = spec.edges[key]
+        let pos: u64 = k
+        while pos > 0u64 {
+            let prev: u64 = sorted_edges[pos - 1u64]
+            let pe: EdgeSpec = spec.edges[prev]
+            let less: bool = ke.from < pe.from
+                || (ke.from == pe.from && ke.to < pe.to)
+                || (ke.from == pe.from && ke.to == pe.to && key < prev)
+            if less {
+                sorted_edges[pos] = prev
+                pos -= 1u64
+            } else {
+                break
+            }
+        }
+        sorted_edges[pos] = key
+    }
+
+    let ord_u: Vec<u64> = Vec.with_capacity<u64>(m * 2u64)
+    let ord_v: Vec<u64> = Vec.with_capacity<u64>(m * 2u64)
+    let dummy_budget: u64 = 4096u64
+    let dummies_used: u64 = 0u64
+
+    for idx_i in 0..sorted_edges.len() {
+        let e: EdgeSpec = spec.edges[sorted_edges[idx_i]]
+        let lf: u64 = v_lanes[e.from]
+        let lt: u64 = v_lanes[e.to]
+        let cf: u64 = cols[e.from]
+        let ct: u64 = cols[e.to]
+        if lf == lt && ct > cf + 1u64 && (ct - cf - 1u64) <= 16u64 && dummies_used + (ct - cf - 1u64) <= dummy_budget {
+            let prev: u64 = e.from
+            for c in (cf + 1u64)..ct {
+                let d_id: u64 = v_lanes.len()
+                v_lanes.push(lf)
+                v_cols.push(c)
+                v_is_ann.push(false)
+                dummies_used += 1u64
+                ord_u.push(prev)
+                ord_v.push(d_id)
+                prev = d_id
+            }
+            ord_u.push(prev)
+            ord_v.push(e.to)
+        } else {
+            ord_u.push(e.from)
+            ord_v.push(e.to)
+        }
+    }
+
+    let vn: u64 = v_lanes.len()
+    let em: u64 = ord_u.len()
+
+    // Undirected flat adjacency list (every edge stored in both directions) for fast neighbor queries.
+    let adj_head: Vec<i64> = Vec.filled<i64>(vn, -1i64)
+    let adj_next: Vec<i64> = Vec.filled<i64>(em * 2u64, -1i64)
+    let adj_to: Vec<u64> = Vec.filled<u64>(em * 2u64, 0u64)
+    for i in 0..em {
+        let u: u64 = ord_u[i]
+        let v: u64 = ord_v[i]
+        let e0: u64 = i * 2u64
+        adj_to[e0] = v
+        adj_next[e0] = adj_head[u]
+        adj_head[u] = e0.to_i64()
+
+        let e1: u64 = e0 + 1u64
+        adj_to[e1] = u
+        adj_next[e1] = adj_head[v]
+        adj_head[v] = e1.to_i64()
+    }
+
+    // Group virtual + real vertices into `(lane, col)` cells.
+    let v_cell_counts: Vec<u64> = Vec.filled<u64>(total_cells, 0u64)
+    for u in 0..vn {
+        v_cell_counts[v_lanes[u] * col_count + v_cols[u]] += 1u64
+    }
     let cell_offsets: Vec<u64> = Vec.filled<u64>(total_cells + 1u64, 0u64)
     let running: u64 = 0u64
     for ci in 0..total_cells {
         cell_offsets[ci] = running
-        running += cell_counts[ci]
+        running += v_cell_counts[ci]
     }
     cell_offsets[total_cells] = running
 
+    // Populate cells placing primary flow nodes first, then dummies, then annotations.
     let cell_cursor: Vec<u64> = cell_offsets.clone()
-    let cell_members: Vec<u64> = Vec.filled<u64>(n, 0u64)
-    let node_lanes: Vec<u64> = Vec.filled<u64>(n, 0u64)
-    for i in 0..n {
-        let l: u64 = if spec.nodes[i].lane < lane_count { spec.nodes[i].lane } else { lane_count - 1u64 }
-        node_lanes[i] = l
-        let ci: u64 = l * col_count + cols[i]
+    let cell_members: Vec<u64> = Vec.filled<u64>(vn, 0u64)
+    for u in 0..n {
+        if !v_is_ann[u] {
+            let ci: u64 = v_lanes[u] * col_count + v_cols[u]
+            let pos: u64 = cell_cursor[ci]
+            cell_members[pos] = u
+            cell_cursor[ci] = pos + 1u64
+        }
+    }
+    for u in n..vn {
+        let ci: u64 = v_lanes[u] * col_count + v_cols[u]
         let pos: u64 = cell_cursor[ci]
-        cell_members[pos] = i
+        cell_members[pos] = u
         cell_cursor[ci] = pos + 1u64
     }
-
-    // Build flat incoming and outgoing adjacency lists for O(deg(u)) barycenter evaluation.
-    let out_head: Vec<i64> = Vec.filled<i64>(n, -1i64)
-    let out_next: Vec<i64> = Vec.filled<i64>(m, -1i64)
-    let in_head: Vec<i64> = Vec.filled<i64>(n, -1i64)
-    let in_next: Vec<i64> = Vec.filled<i64>(m, -1i64)
-    for i in 0..m {
-        let e: EdgeSpec = spec.edges[i]
-        if e.from < n && e.to < n && e.from != e.to {
-            out_next[i] = out_head[e.from]
-            out_head[e.from] = i.to_i64()
-            in_next[i] = in_head[e.to]
-            in_head[e.to] = i.to_i64()
+    for u in 0..n {
+        if v_is_ann[u] {
+            let ci: u64 = v_lanes[u] * col_count + v_cols[u]
+            let pos: u64 = cell_cursor[ci]
+            cell_members[pos] = u
+            cell_cursor[ci] = pos + 1u64
         }
     }
 
+    // Compute per-lane y coordinate bands sized generously to accommodate dummies too.
+    let lane_max_v: Vec<u64> = Vec.filled<u64>(lane_count, 1u64)
+    for l in 0..lane_count {
+        let mx: u64 = lane_max_slots[l]
+        for c in 0..col_count {
+            let cnt: u64 = v_cell_counts[l * col_count + c]
+            if cnt > mx { mx = cnt }
+        }
+        lane_max_v[l] = mx
+    }
     let lane_y_base: Vec<i64> = Vec.filled<i64>(lane_count, 0i64)
     let y_cursor: i64 = 0i64
     for l in 0..lane_count {
         lane_y_base[l] = y_cursor
-        y_cursor += (lane_max_slots[l].to_i64() + 1i64) * 1000i64
+        y_cursor += (lane_max_v[l].to_i64() + 2i64) * 1000i64
     }
 
-    let y_pos: Vec<i64> = Vec.filled<i64>(n, 0i64)
-    for i in 0..n {
-        y_pos[i] = lane_y_base[node_lanes[i]] + node_slots[i].to_i64() * 1000i64
+    let y_pos: Vec<i64> = Vec.filled<i64>(vn, 0i64)
+    for l in 0..lane_count {
+        for c in 0..col_count {
+            let ci: u64 = l * col_count + c
+            let start: u64 = cell_offsets[ci]
+            let end: u64 = cell_offsets[ci + 1u64]
+            for k in 0..(end - start) {
+                y_pos[cell_members[start + k]] = lane_y_base[l] + k.to_i64() * 1000i64
+            }
+        }
     }
 
-    for pass in 0..4u64 {
+    let best_members: Vec<u64> = cell_members.clone()
+    let init_eval: (u64, i64) = evaluate_slot_order(
+        lane_count, col_count, cell_offsets, cell_members, adj_head, adj_next, adj_to, v_cols, v_lanes, y_pos,
+    )
+    let best_cross: u64 = init_eval.0
+    let best_disp: i64 = init_eval.1
+
+    // Up to 8 alternating directional Sugiyama barycenter sweeps + adjacent-pair transpose.
+    for pass in 0..8u64 {
         let forward: bool = (pass % 2u64) == 0u64
         for step in 0..col_count {
             let col: u64 = if forward { step } else { col_count - 1u64 - step }
@@ -369,66 +776,239 @@ priv fn optimize_cell_slots(
                 let scores: Vec<i64> = Vec.with_capacity<i64>(len)
                 for k in 0..len {
                     let u: u64 = cell_members[start + k]
-                    let sum: i64 = 0i64
-                    let weight: i64 = 0i64
+                    let prim_sum: i64 = 0i64
+                    let prim_w: i64 = 0i64
+                    let fall_sum: i64 = 0i64
+                    let fall_w: i64 = 0i64
 
-                    let cur_in: i64 = in_head[u]
-                    while cur_in >= 0i64 {
-                        let ei: u64 = cur_in.to_u64()
-                        cur_in = in_next[ei]
-                        let v: u64 = spec.edges[ei].from
-                        let w: i64 = if forward && cols[v] < cols[u] {
-                            2i64
-                        } else if !forward && cols[v] > cols[u] {
-                            2i64
-                        } else {
-                            1i64
+                    let cur: i64 = adj_head[u]
+                    while cur >= 0i64 {
+                        let ei: u64 = cur.to_u64()
+                        cur = adj_next[ei]
+                        let nb: u64 = adj_to[ei]
+                        let nb_col: u64 = v_cols[nb]
+                        let same_l: bool = v_lanes[nb] == lane
+                        let is_primary_side: bool = if forward { nb_col < col } else { nb_col > col }
+                        if is_primary_side {
+                            let adj_col: bool = if forward { nb_col + 1u64 == col } else { col + 1u64 == nb_col }
+                            let w: i64 = if same_l && adj_col {
+                                4i64
+                            } else if same_l || adj_col {
+                                2i64
+                            } else {
+                                1i64
+                            }
+                            prim_sum += y_pos[nb] * w
+                            prim_w += w
+                        } else if nb_col != col {
+                            let w: i64 = if same_l { 2i64 } else { 1i64 }
+                            fall_sum += y_pos[nb] * w
+                            fall_w += w
                         }
-                        sum += y_pos[v] * w
-                        weight += w
                     }
 
-                    let cur_out: i64 = out_head[u]
-                    while cur_out >= 0i64 {
-                        let ei: u64 = cur_out.to_u64()
-                        cur_out = out_next[ei]
-                        let v: u64 = spec.edges[ei].to
-                        let w: i64 = if !forward && cols[v] > cols[u] {
-                            2i64
-                        } else if forward && cols[v] < cols[u] {
-                            2i64
-                        } else {
-                            1i64
-                        }
-                        sum += y_pos[v] * w
-                        weight += w
-                    }
-
-                    if weight > 0i64 {
-                        scores.push((sum * 1000i64) / weight)
+                    if prim_w > 0i64 {
+                        scores.push((prim_sum * 1000i64) / prim_w)
+                    } else if fall_w > 0i64 {
+                        scores.push((fall_sum * 1000i64) / fall_w)
                     } else {
                         scores.push(y_pos[u] * 1000i64)
                     }
                 }
 
-                // Stable insertion sort by (barycenter score, original node index).
+                // Stable insertion sort by (barycenter score, annotation-last, vertex index).
                 for k in 1..len {
-                    let key_node: u64 = cell_members[start + k]
-                    let key_score: i64 = scores[k]
+                    let key_u: u64 = cell_members[start + k]
+                    let key_s: i64 = scores[k]
+                    let key_ann: bool = v_is_ann[key_u]
                     let pos: u64 = k
-                    while pos > 0u64 && (key_score < scores[pos - 1u64] || (key_score == scores[pos - 1u64] && key_node < cell_members[start + pos - 1u64])) {
-                        cell_members[start + pos] = cell_members[start + pos - 1u64]
-                        scores[pos] = scores[pos - 1u64]
-                        pos -= 1u64
+                    while pos > 0u64 {
+                        let prev_u: u64 = cell_members[start + pos - 1u64]
+                        let prev_s: i64 = scores[pos - 1u64]
+                        let prev_ann: bool = v_is_ann[prev_u]
+                        let less: bool = key_s < prev_s
+                            || (key_s == prev_s && !key_ann && prev_ann)
+                            || (key_s == prev_s && key_ann == prev_ann && key_u < prev_u)
+                        if less {
+                            cell_members[start + pos] = prev_u
+                            scores[pos] = prev_s
+                            pos -= 1u64
+                        } else {
+                            break
+                        }
                     }
-                    cell_members[start + pos] = key_node
-                    scores[pos] = key_score
+                    cell_members[start + pos] = key_u
+                    scores[pos] = key_s
                 }
 
                 for k in 0..len {
                     let u: u64 = cell_members[start + k]
-                    node_slots[u] = k
                     y_pos[u] = lane_y_base[lane] + k.to_i64() * 1000i64
+                }
+            }
+        }
+
+        // Exact adjacent-pair transpose refinement inside every multi-vertex cell.
+        for _ in 0..2u64 {
+            let swapped_any: bool = false
+            for col in 0..col_count {
+                for lane in 0..lane_count {
+                    let ci: u64 = lane * col_count + col
+                    let start: u64 = cell_offsets[ci]
+                    let end: u64 = cell_offsets[ci + 1u64]
+                    let len: u64 = end - start
+                    if len <= 1u64 { continue }
+                    for k in 0..(len - 1u64) {
+                        let u: u64 = cell_members[start + k]
+                        let v: u64 = cell_members[start + k + 1u64]
+                        let l_cr: (u64, u64) = pair_side_crossings(
+                            u, v, col, true, adj_head, adj_next, adj_to, v_cols, y_pos,
+                        )
+                        let r_cr: (u64, u64) = pair_side_crossings(
+                            u, v, col, false, adj_head, adj_next, adj_to, v_cols, y_pos,
+                        )
+                        let keep_cr: u64 = l_cr.0 + r_cr.0
+                        let swap_cr: u64 = l_cr.1 + r_cr.1
+                        if swap_cr < keep_cr {
+                            cell_members[start + k] = v
+                            cell_members[start + k + 1u64] = u
+                            let tmp_y: i64 = y_pos[u]
+                            y_pos[u] = y_pos[v]
+                            y_pos[v] = tmp_y
+                            swapped_any = true
+                        }
+                    }
+                }
+            }
+            if !swapped_any { break }
+        }
+
+        let cur_eval: (u64, i64) = evaluate_slot_order(
+            lane_count, col_count, cell_offsets, cell_members, adj_head, adj_next, adj_to, v_cols, v_lanes, y_pos,
+        )
+        if cur_eval.0 < best_cross || (cur_eval.0 == best_cross && cur_eval.1 < best_disp) {
+            best_cross = cur_eval.0
+            best_disp = cur_eval.1
+            best_members = cell_members.clone()
+        }
+        if best_cross == 0u64 && pass >= 1u64 {
+            break
+        }
+    }
+
+    // Extract ordered real nodes per `(lane, col)` cell and initialize tracks from `best_members`.
+    let real_offsets: Vec<u64> = Vec.filled<u64>(total_cells + 1u64, 0u64)
+    let real_members: Vec<u64> = Vec.with_capacity<u64>(n)
+    for l in 0..lane_count {
+        let max_s: u64 = lane_max_slots[l]
+        for c in 0..col_count {
+            let ci: u64 = l * col_count + c
+            real_offsets[ci] = real_members.len()
+            let start: u64 = cell_offsets[ci]
+            let end: u64 = cell_offsets[ci + 1u64]
+            let cell_vlen: u64 = end - start
+            let use_dummy_gaps: bool = cell_vlen <= max_s
+            let dense_k: u64 = 0u64
+            for k in 0..cell_vlen {
+                let u: u64 = best_members[start + k]
+                if u < n {
+                    real_members.push(u)
+                    node_slots[u] = if use_dummy_gaps { k } else { dense_k }
+                    dense_k += 1u64
+                }
+            }
+        }
+    }
+    real_offsets[total_cells] = real_members.len()
+
+    // Build flat undirected real-node adjacency for within-lane PAVA track alignment.
+    let r_head: Vec<i64> = Vec.filled<i64>(n, -1i64)
+    let r_next: Vec<i64> = Vec.filled<i64>(m * 2u64, -1i64)
+    let r_to: Vec<u64> = Vec.filled<u64>(m * 2u64, 0u64)
+    let r_idx: u64 = 0u64
+    for i in 0..m {
+        let e: EdgeSpec = spec.edges[i]
+        if e.from < n && e.to < n && e.from != e.to {
+            r_to[r_idx] = e.to
+            r_next[r_idx] = r_head[e.from]
+            r_head[e.from] = r_idx.to_i64()
+            r_idx += 1u64
+
+            r_to[r_idx] = e.from
+            r_next[r_idx] = r_head[e.to]
+            r_head[e.to] = r_idx.to_i64()
+            r_idx += 1u64
+        }
+    }
+
+    // Align real nodes onto existing tracks `0 .. lane_max_slots[l] - 1` using PAVA
+    // so linear flows and branches stay horizontally straight (0 bends) while strictly
+    // preserving the crossing-minimized vertical order inside every cell.
+    for pass in 0..4u64 {
+        let forward: bool = (pass % 2u64) == 0u64
+        for step in 0..col_count {
+            let col: u64 = if forward { step } else { col_count - 1u64 - step }
+            for lane in 0..lane_count {
+                let s_cnt: u64 = lane_max_slots[lane]
+                if s_cnt <= 1u64 { continue }
+                let ci: u64 = lane * col_count + col
+                let start: u64 = real_offsets[ci]
+                let end: u64 = real_offsets[ci + 1u64]
+                let len: u64 = end - start
+                if len == 0u64 || len >= s_cnt { continue }
+
+                let want: Vec<i64> = Vec.with_capacity<i64>(len)
+                for k in 0..len {
+                    let u: u64 = real_members[start + k]
+                    let u_is_ann: bool = v_is_ann[u]
+                    let sum: i64 = 0i64
+                    let w_tot: i64 = 0i64
+                    let cross_above: i64 = 0i64
+                    let cross_below: i64 = 0i64
+
+                    let cur: i64 = r_head[u]
+                    while cur >= 0i64 {
+                        let ei: u64 = cur.to_u64()
+                        cur = r_next[ei]
+                        let nb: u64 = r_to[ei]
+                        if v_lanes[nb] == lane {
+                            if v_cols[nb] == col { continue }
+                            if !u_is_ann && v_is_ann[nb] { continue }
+                            let nb_c: u64 = v_cols[nb]
+                            let is_prim: bool = if forward { nb_c < col } else { nb_c > col }
+                            let adj_c: bool = if nb_c < col { nb_c + 1u64 == col } else { col + 1u64 == nb_c }
+                            let w: i64 = if is_prim && adj_c {
+                                6i64
+                            } else if adj_c {
+                                3i64
+                            } else if is_prim {
+                                2i64
+                            } else {
+                                1i64
+                            }
+                            sum += node_slots[nb].to_i64() * 100i64 * w
+                            w_tot += w
+                        } else if v_lanes[nb] < lane {
+                            cross_above += 1i64
+                        } else {
+                            cross_below += 1i64
+                        }
+                    }
+
+                    if w_tot > 0i64 {
+                        want.push(sum / w_tot)
+                    } else if cross_above > cross_below {
+                        want.push(0i64)
+                    } else if cross_below > cross_above {
+                        want.push((s_cnt - 1u64).to_i64() * 100i64)
+                    } else {
+                        want.push(node_slots[u].to_i64() * 100i64)
+                    }
+                }
+
+                let aligned: Vec<u64> = project_strict_tracks(want, s_cnt - 1u64)
+                for k in 0..len {
+                    node_slots[real_members[start + k]] = aligned[k]
                 }
             }
         }
@@ -492,15 +1072,14 @@ pub fn layout_diagram(spec: DiagramSpec, cfg: LayoutConfig) -> LayoutResult {
         }
     }
 
-    // Refine node slot ordering within multi-node (lane, col) cells using 4 alternating
-    // forward/backward barycenter sweeps to reduce branch and cross-lane crossings.
+    // Refine node slot ordering and within-lane track alignment using virtual long-edge
+    // dummies, directional Sugiyama sweeps, adjacent transpose, and PAVA track projection.
     if lane_count > 0u64 && node_count > 1u64 && !spec.edges.is_empty() {
         optimize_cell_slots(
             spec,
             cols,
             lane_count,
             col_count,
-            cell_counts,
             lane_max_slots,
             mut node_slots,
         )
