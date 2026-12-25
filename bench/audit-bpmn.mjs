@@ -18,9 +18,10 @@ const EPS = 0.5;
 
 function parseArgs(argv) {
   const opts = {
-    corpora: "all", // "core" | "all"
+    corpora: "all", // "core" | "prod" | "all"
     competitors: "core", // "none" | "core" | "all"
     shuffle: false,
+    vertical: false,
     gate: false,
     refresh: false,
   };
@@ -29,18 +30,21 @@ function parseArgs(argv) {
     if (a === "--corpora" && argv[i + 1]) opts.corpora = argv[++i];
     else if (a === "--competitors" && argv[i + 1]) opts.competitors = argv[++i];
     else if (a === "--shuffle") opts.shuffle = true;
+    else if (a === "--vertical") opts.vertical = true;
     else if (a === "--gate") opts.gate = true;
     else if (a === "--refresh") opts.refresh = true;
     else if (a === "--help" || a === "-h") {
       console.log(`Usage: bun audit-bpmn.mjs [options]
 
 Options:
-  --corpora core|prod|all   core = bpmn-auto-layout + omg-miwg (~183 diagrams)
-                            prod = core + Camunda 7/8, Flowable, SpiffWorkflow, BFH
+  --corpora core|prod|all   core = bpmn-auto-layout + omg-miwg (~195 diagrams)
+                            prod = core + Camunda 7/8/Consulting, Flowable, Activiti,
+                                   Kogito, Prosimos, SpiffWorkflow/Arena, bpmn-js, BFH
                             all  = prod + camunda/bpmn-for-research (default)
   --competitors none|core|all
                             Run libavoid-js + elkjs comparison on subset (default: core)
   --shuffle                 Also test edge-order permutation stability
+  --vertical                Also flip every diagram to Vertical swimlanes and audit it
   --gate                    Exit non-zero on runtime errors, invariants, piercings, overlaps, or fallbacks
   --refresh                 Re-clone cached BPMN repositories in bench/.cache/`);
       process.exit(0);
@@ -81,7 +85,9 @@ function walkBpmnFiles(dir, out = []) {
       walkBpmnFiles(full, out);
     } else if (
       entry.isFile() &&
-      (entry.name.endsWith(".bpmn") || entry.name.endsWith(".bpmn20.xml"))
+      (entry.name.endsWith(".bpmn") ||
+        entry.name.endsWith(".bpmn2") ||
+        entry.name.endsWith(".bpmn20.xml"))
     ) {
       out.push(full);
     }
@@ -371,14 +377,13 @@ function loadCorpusEntries(opts) {
     { refresh: opts.refresh },
   );
   const balFixDir = path.join(balDir, "test/fixtures");
-  for (const name of fs.readdirSync(balFixDir).sort()) {
-    if (!name.endsWith(".bpmn")) continue;
-    const fp = path.join(balFixDir, name);
-    const snap = path.join(balDir, "test/snapshots", name);
+  for (const fp of walkBpmnFiles(balFixDir).sort()) {
+    const rel = path.relative(balFixDir, fp);
+    const snap = path.join(balDir, "test/snapshots", rel);
     entries.push({
       corpus: "bpmn-auto-layout",
       isCore: true,
-      name: path.basename(name, ".bpmn"),
+      name: rel.replace(/\.(bpmn|bpmn2|bpmn20\.xml)$/, ""),
       filePath: fp,
       snapshotPath: fs.existsSync(snap) ? snap : null,
     });
@@ -412,13 +417,42 @@ function loadCorpusEntries(opts) {
         url: "https://github.com/camunda-community-hub/camunda-8-examples.git",
       },
       {
+        name: "camunda-consulting",
+        url: "https://github.com/camunda-consulting/code.git",
+      },
+      {
+        name: "camunda-migration",
+        url: "https://github.com/camunda-consulting/migration-examples.git",
+      },
+      {
         name: "flowable-examples",
         url: "https://github.com/flowable/flowable-examples.git",
+      },
+      {
+        name: "activiti-examples",
+        url: "https://github.com/Activiti/activiti-examples.git",
+      },
+      {
+        name: "kogito-examples",
+        url: "https://github.com/apache/incubator-kie-kogito-examples.git",
+      },
+      {
+        name: "prosimos",
+        url: "https://github.com/AutomatedProcessImprovement/Prosimos.git",
+      },
+      {
+        name: "bpmn-js-examples",
+        url: "https://github.com/bpmn-io/bpmn-js-examples.git",
       },
       {
         name: "spiff-workflow",
         url: "https://github.com/sartography/SpiffWorkflow.git",
         sparsePath: "tests/SpiffWorkflow/bpmn/data",
+      },
+      {
+        name: "spiff-arena",
+        url: "https://github.com/sartography/spiff-arena.git",
+        sparsePath: "spiffworkflow-backend/tests/data",
       },
       {
         name: "bfh-corpus",
@@ -432,7 +466,7 @@ function loadCorpusEntries(opts) {
       });
       const files = walkBpmnFiles(dir).sort();
       for (const fp of files) {
-        const rel = path.relative(dir, fp).replace(/\.(bpmn|bpmn20\.xml)$/, "");
+        const rel = path.relative(dir, fp).replace(/\.(bpmn|bpmn2|bpmn20\.xml)$/, "");
         entries.push({
           corpus: repo.name,
           isCore: false,
@@ -525,7 +559,17 @@ async function main() {
         snapshotXml: snapXml,
       });
     } catch (err) {
-      parseErrors.push({ corpus: entry.corpus, name: entry.name, error: String(err) });
+      const msg = String(err);
+      if (msg.includes("Expected <definitions> root element")) {
+        rows.push({
+          corpus: entry.corpus,
+          isCore: entry.isCore,
+          name: entry.name,
+          skipped: "not_bpmn_definitions",
+        });
+      } else {
+        parseErrors.push({ corpus: entry.corpus, name: entry.name, error: msg });
+      }
       continue;
     }
 
@@ -586,6 +630,28 @@ async function main() {
         row.jalurShuffled = {
           fallbacks: shufLayout.edges.filter((e) => e.used_fallback).length,
           ...shufAudit,
+        };
+      }
+
+      if (opts.vertical) {
+        const vSpec = { ...spec, direction: "Vertical" };
+        const vJson = JSON.stringify(vSpec);
+        const vt0 = performance.now();
+        const vLayout = jalur.layout(vJson);
+        const vMs = performance.now() - vt0;
+        const vCheck = jalur.check(vJson);
+        const vInv = vCheck.issues.filter((i) => i.code === "invariant");
+        const vAudit = auditRoutes(
+          vLayout.nodes.map((n) => n.rect),
+          vLayout.edges.map((e) => e.points),
+          vLayout.edges,
+        );
+        row.jalurVertical = {
+          ms: Number(vMs.toFixed(3)),
+          fallbacks: vLayout.edges.filter((e) => e.used_fallback).length,
+          invariantViolations: vInv.length,
+          invariantMessages: vInv.slice(0, 5).map((i) => i.message),
+          ...vAudit,
         };
       }
 
@@ -657,9 +723,26 @@ async function main() {
     wallSec: Number(wallSec),
   };
 
+  const vEval = evaluated.filter((r) => r.jalurVertical);
+  const verticalSummary =
+    vEval.length > 0
+      ? {
+          evaluated: vEval.length,
+          fallbacks: sum(vEval, (r) => r.jalurVertical.fallbacks),
+          fallbackDiagrams: vEval.filter((r) => r.jalurVertical.fallbacks > 0).length,
+          invariantDiagrams: vEval.filter((r) => r.jalurVertical.invariantViolations > 0).length,
+          piercings: sum(vEval, (r) => r.jalurVertical.piercings),
+          unrelatedOverlaps: sum(vEval, (r) => r.jalurVertical.unrelatedOverlaps),
+          crossings: sum(vEval, (r) => r.jalurVertical.crossings),
+          bends: sum(vEval, (r) => r.jalurVertical.bends),
+          medianMs: Number(median(vEval.map((r) => r.jalurVertical.ms)).toFixed(3)),
+          p95Ms: Number(p95(vEval.map((r) => r.jalurVertical.ms)).toFixed(3)),
+        }
+      : null;
+
   fs.writeFileSync(
     path.join(__dirname, "corpus-results.json"),
-    JSON.stringify({ summary, parseErrors, rows }, null, 2),
+    JSON.stringify({ summary, verticalSummary, parseErrors, rows }, null, 2),
   );
 
   console.log(`\n=== JALUR PRODUCTION BPMN CORPUS AUDIT (${summary.evaluated}/${summary.totalFiles} evaluated in ${wallSec}s) ===`);
@@ -676,6 +759,11 @@ async function main() {
     `Quality gate: fallbacks=${summary.fallbacks} (${summary.fallbackDiagrams} diagrams) | invariants=${summary.invariantDiagrams} | piercings=${summary.piercings} | overlaps=${summary.unrelatedOverlaps}`,
   );
   console.log(`Routing:      crossings=${summary.crossings} | bends=${summary.bends}`);
+  if (verticalSummary) {
+    console.log(
+      `Vertical (${verticalSummary.evaluated}): med=${verticalSummary.medianMs}ms p95=${verticalSummary.p95Ms}ms | fb=${verticalSummary.fallbacks} inv=${verticalSummary.invariantDiagrams} prc=${verticalSummary.piercings} ovl=${verticalSummary.unrelatedOverlaps} | crs=${verticalSummary.crossings} bnd=${verticalSummary.bends}`,
+    );
+  }
 
   // Per-corpus breakdown
   const corporaNames = [...new Set(evaluated.map((r) => r.corpus))];
@@ -745,12 +833,19 @@ async function main() {
   }
 
   if (opts.gate) {
+    const vFailed =
+      verticalSummary !== null &&
+      (verticalSummary.invariantDiagrams > 0 ||
+        verticalSummary.piercings > 0 ||
+        verticalSummary.unrelatedOverlaps > 0 ||
+        verticalSummary.fallbacks > 0);
     const failed =
       summary.runtimeErrors > 0 ||
       summary.invariantDiagrams > 0 ||
       summary.piercings > 0 ||
       summary.unrelatedOverlaps > 0 ||
-      summary.fallbacks > 0;
+      summary.fallbacks > 0 ||
+      vFailed;
     if (failed) {
       console.error("\nGATE FAILED: quality violations detected.");
       process.exit(1);

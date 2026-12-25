@@ -366,3 +366,131 @@ test "CLI supports --version, --json check output, and --theme override" {
     assert bad_theme.exit_code == 2u8
     assert bad_theme.stderr.contains("unknown theme")
 }
+
+/// Property-based safety test: invalid UTF-8 bytes, malformed JSON payloads, and
+/// random resource-limit violations are always cleanly rejected without panicking.
+test "property: bad UTF-8, malformed JSON, and resource-limit bombs are safely rejected" {
+    verify.property(.{ name: "input_safety_fuzz", seed: 777u64, trials: 24u64 }) { mut t =>
+        let kind: u64 = t.pick(7u64)
+
+        if kind == 6u64 {
+            let tight: ResourceLimits = ResourceLimits { max_nodes: 3u64, max_edges: 2u64 }
+            let check_nodes: bool = t.bool()
+            let spec: DiagramSpec = DiagramSpec {
+                title: "Tight Limits",
+                lanes: [LaneSpec { id: "l0", title: "Ops" }],
+                nodes: if check_nodes {
+                    [
+                        NodeSpec { id: "n0", lane: 0u64, kind: NodeKind.Start, label: "0" },
+                        NodeSpec { id: "n1", lane: 0u64, kind: NodeKind.Process, label: "1" },
+                        NodeSpec { id: "n2", lane: 0u64, kind: NodeKind.Process, label: "2" },
+                        NodeSpec { id: "n3", lane: 0u64, kind: NodeKind.End, label: "3" },
+                    ]
+                } else {
+                    [
+                        NodeSpec { id: "n0", lane: 0u64, kind: NodeKind.Start, label: "0" },
+                        NodeSpec { id: "n1", lane: 0u64, kind: NodeKind.End, label: "1" },
+                    ]
+                },
+                edges: if check_nodes {
+                    []
+                } else {
+                    [
+                        EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+                        EdgeSpec { id: "e1", from: 0u64, to: 1u64 },
+                        EdgeSpec { id: "e2", from: 0u64, to: 1u64 },
+                    ]
+                },
+            }
+            let issues: Vec<ValidationIssue> = validate_resource_limits(spec, tight)
+            let want: str = if check_nodes { "limit_nodes" } else { "limit_edges" }
+            return !issues.is_empty() && issues[0].code == want
+        }
+
+        let raw: Vec<u8> = []
+        let want_code: str = ""
+
+        if kind == 0u64 {
+            raw = [0xffu8, 0xfeu8, 0x80u8, t.pick(256u64).to_u8(), 0xc0u8]
+            want_code = "invalid_utf8"
+        } else if kind == 1u64 {
+            let n_junk: u64 = t.uint_span(1u64, 16u64)
+            let s: str = "{"
+            for _ in 0..n_junk {
+                s.push(if t.bool() { "\"x\":" } else { "][" })
+            }
+            raw = std.bytes.of_str(s)
+            want_code = "invalid_json"
+        } else if kind == 2u64 {
+            let extra: u64 = t.uint_span(1u64, 6u64)
+            let lanes: Vec<LaneSpec> = []
+            for l in 0..(64u64 + extra) {
+                lanes.push(LaneSpec { id: "l${l}", title: "L${l}" })
+            }
+            let spec: DiagramSpec = DiagramSpec {
+                title: "Too Many Lanes",
+                lanes,
+                nodes: [NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "S" }],
+                edges: [],
+            }
+            raw = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+            want_code = "limit_lanes"
+        } else if kind == 3u64 {
+            let bad_col: u64 = 513u64 + t.pick(5000u64)
+            let spec: DiagramSpec = DiagramSpec {
+                title: "Col Bomb",
+                lanes: [LaneSpec { id: "l0", title: "Ops" }],
+                nodes: [NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "S", col: .Some(bad_col) }],
+                edges: [],
+            }
+            raw = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+            want_code = "limit_col"
+        } else if kind == 4u64 {
+            let bends: Vec<Point> = []
+            let n_bends: u64 = 33u64 + t.pick(8u64)
+            for b in 0..n_bends {
+                bends.push(Point { x: (b * 10u64).to_i64(), y: 100i64 })
+            }
+            let spec: DiagramSpec = DiagramSpec {
+                title: "Bend Bomb",
+                lanes: [LaneSpec { id: "l0", title: "Ops" }],
+                nodes: [
+                    NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "S" },
+                    NodeSpec { id: "e", lane: 0u64, kind: NodeKind.End, label: "E" },
+                ],
+                edges: [EdgeSpec { id: "e0", from: 0u64, to: 1u64, manual_bends: bends }],
+            }
+            raw = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+            want_code = "limit_bends"
+        } else {
+            let big: str = ""
+            for _ in 0..130u64 {
+                big.push("abcdefgh")
+            }
+            let over_title: bool = t.bool()
+            let spec: DiagramSpec = DiagramSpec {
+                title: if over_title { big.clone() } else { "Ok Title" },
+                lanes: [LaneSpec { id: "l0", title: "Ops" }],
+                nodes: [NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: if over_title { "S" } else { big } }],
+                edges: [],
+            }
+            raw = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+            want_code = if over_title { "limit_title_bytes" } else { "limit_label_bytes" }
+        }
+
+        let out: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let lr: i32 = jalur_layout_json(raw.view_of(), mut out.slice_mut(0u64, 64u64))
+        let sr: i32 = jalur_render_svg(raw.view_of(), mut out.slice_mut(0u64, 64u64))
+        let cn: i32 = jalur_check_json(raw.view_of(), mut out.slice_mut(0u64, 8192u64))
+        if lr != -1i32 || sr != -1i32 || cn <= 0i32 {
+            return false
+        }
+        let txt: str = std.text.from_utf8_slice(out.view_of()[0..cn.to_u64()]) catch {
+            std.Malformed { .. } => return false,
+        }
+        let rep: ValidationReport = std.json.decode<ValidationReport>(txt) catch {
+            std.json.Bad { .. } => return false,
+        }
+        !rep.valid && !rep.issues.is_empty() && rep.issues[0].code == want_code
+    }
+}

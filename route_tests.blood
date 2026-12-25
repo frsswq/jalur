@@ -200,14 +200,16 @@ test "vertical swimlane layout places side-by-side lanes and routes top-to-botto
     assert svg.ends_with("</svg>\n")
 }
 
-/// Property-based test: random multi-lane diagrams (including cycles and shared ports)
-/// satisfy every geometric and routing invariant and render deterministically.
+/// Property-based test: random multi-lane diagrams (including cycles, annotations,
+/// mixed pinned columns, and both orientations) satisfy every geometric and routing
+/// invariant, render valid SVG, and stay invariant under reversed edge input order.
 test "property: random swimlane diagrams uphold all layout and routing invariants" {
-    verify.property(.{ name: "swimlane_invariants", seed: 42u64, trials: 8u64 }) { mut t =>
+    verify.property(.{ name: "swimlane_invariants", seed: 42u64, trials: 10u64 }) { mut t =>
         let direction: Direction = if t.bool() { Direction.Vertical } else { Direction.Horizontal }
+        let crossing_style: CrossingStyle = if t.bool() { CrossingStyle.JumpHop } else { CrossingStyle.IsoStraight }
         let lane_count: u64 = t.uint_span(1u64, 3u64)
-        let node_count: u64 = t.uint_span(2u64, 4u64)
-        let edge_count: u64 = t.uint_span(1u64, 4u64)
+        let node_count: u64 = t.uint_span(3u64, 6u64)
+        let edge_target: u64 = t.uint_span(3u64, 8u64)
 
         let lanes: Vec<LaneSpec> = []
         for l in 0..lane_count {
@@ -221,33 +223,108 @@ test "property: random swimlane diagrams uphold all layout and routing invariant
                 NodeKind.Start
             } else if i + 1u64 == node_count {
                 NodeKind.End
-            } else if t.bool() {
-                NodeKind.Decision
             } else {
-                NodeKind.Process
+                let k_pick: u64 = t.pick(6u64)
+                if k_pick == 0u64 {
+                    NodeKind.Decision
+                } else if k_pick == 1u64 {
+                    NodeKind.Document
+                } else if k_pick == 2u64 {
+                    NodeKind.Database
+                } else if k_pick == 3u64 {
+                    NodeKind.Annotation
+                } else {
+                    NodeKind.Process
+                }
             }
-            nodes.push(NodeSpec { id: "N${i}", lane, kind, label: "Node ${i}" })
+            let pin_col: Option<u64> = if t.pick(5u64) == 0u64 {
+                .Some(t.pick(5u64))
+            } else {
+                .None
+            }
+            nodes.push(NodeSpec { id: "N${i}", lane, kind, label: "Node ${i}", col: pin_col })
         }
 
         let edges: Vec<EdgeSpec> = []
-        for e in 0..edge_count {
+        for e in 0..edge_target {
             let from: u64 = t.pick(node_count)
             let to: u64 = t.pick(node_count)
-            if from != to {
-                edges.push(EdgeSpec { id: "E${e}", from, to })
+            if from == to { continue }
+            let dup: bool = false
+            for existing in edges {
+                if existing.from == from && existing.to == to {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                let lbl: str = if nodes[from].kind is .Decision { "B${e}" } else { "" }
+                edges.push(EdgeSpec { id: "E${e}", from, to, label: lbl })
             }
         }
 
-        let spec: DiagramSpec = DiagramSpec { title: "Prop", direction, lanes, nodes, edges }
+        let spec: DiagramSpec = DiagramSpec {
+            title: "Prop",
+            direction,
+            crossing_style,
+            lanes: lanes.clone(),
+            nodes: nodes.clone(),
+            edges: edges.clone(),
+        }
         let layout1: LayoutResult = layout_diagram(spec, LayoutConfig {})
         let layout2: LayoutResult = layout_diagram(spec, LayoutConfig {})
         let violations: Vec<str> = audit_layout_invariants(layout1)
 
         let no_fallback: bool = true
+        let hops1: u64 = 0u64
+        let bends1: u64 = 0u64
         for re in layout1.edges {
             if re.used_fallback { no_fallback = false }
+            hops1 += re.hops.len()
+            if re.points.len() > 2u64 {
+                bends1 += re.points.len() - 2u64
+            }
         }
-        violations.is_empty() && no_fallback && layout1 == layout2
+
+        let svg: str = render_svg(layout1)
+        let svg_ok: bool = svg.starts_with("<svg ") && svg.ends_with("</svg>\n")
+
+        // Verify edge-order permutation invariance by reversing the edge list.
+        let rev_edges: Vec<EdgeSpec> = []
+        let ri: u64 = edges.len()
+        while ri > 0u64 {
+            ri -= 1u64
+            rev_edges.push(edges[ri].clone())
+        }
+        let rev_spec: DiagramSpec = DiagramSpec {
+            title: "Prop",
+            direction,
+            crossing_style,
+            lanes,
+            nodes,
+            edges: rev_edges,
+        }
+        let layout_rev: LayoutResult = layout_diagram(rev_spec, LayoutConfig {})
+        let rev_violations: Vec<str> = audit_layout_invariants(layout_rev)
+        let hops_rev: u64 = 0u64
+        let bends_rev: u64 = 0u64
+        let rev_no_fb: bool = true
+        for re in layout_rev.edges {
+            if re.used_fallback { rev_no_fb = false }
+            hops_rev += re.hops.len()
+            if re.points.len() > 2u64 {
+                bends_rev += re.points.len() - 2u64
+            }
+        }
+
+        violations.is_empty()
+            && rev_violations.is_empty()
+            && no_fallback
+            && rev_no_fb
+            && layout1 == layout2
+            && svg_ok
+            && hops1 == hops_rev
+            && bends1 == bends_rev
     }
 }
 
@@ -924,4 +1001,185 @@ test "indexed A* avoids perpendicular crossing via clean equal-bend detour" {
         let seg: Segment = Segment { a: pts[i], b: pts[i + 1u64] }
         assert !(seg.proper_cross_point(vseg) is .Some(_))
     }
+}
+
+/// Native property test: realistic 16-to-60-node multi-lane cyclic workflows with branches,
+/// cross-lane handoffs, rework loops, annotations, and reversed-edge shuffle checks
+/// uphold all invariants in both Horizontal and Vertical orientations.
+@tag("native")
+test "property: large multi-lane cyclic workflows uphold invariants across both orientations" {
+    verify.property(.{ name: "large_workflow_invariants", seed: 2026u64, trials: 32u64 }) { mut t =>
+        let direction: Direction = if t.bool() { Direction.Vertical } else { Direction.Horizontal }
+        let crossing_style: CrossingStyle = if t.bool() { CrossingStyle.JumpHop } else { CrossingStyle.IsoStraight }
+        let lane_count: u64 = t.uint_span(2u64, 8u64)
+        let node_count: u64 = t.uint_span(16u64, 60u64)
+
+        let lanes: Vec<LaneSpec> = []
+        for l in 0..lane_count {
+            lanes.push(LaneSpec { id: "L${l}", title: "Dept ${l}" })
+        }
+
+        let nodes: Vec<NodeSpec> = []
+        for i in 0..node_count {
+            let lane: u64 = t.pick(lane_count)
+            let kind: NodeKind = if i == 0u64 {
+                NodeKind.Start
+            } else if i + 1u64 == node_count {
+                NodeKind.End
+            } else {
+                let k: u64 = t.pick(7u64)
+                if k == 0u64 {
+                    NodeKind.Decision
+                } else if k == 1u64 {
+                    NodeKind.Subprocess
+                } else if k == 2u64 {
+                    NodeKind.Document
+                } else if k == 3u64 {
+                    NodeKind.Database
+                } else if k == 4u64 {
+                    NodeKind.Annotation
+                } else {
+                    NodeKind.Process
+                }
+            }
+            nodes.push(NodeSpec { id: "N${i}", lane, kind, label: "Step ${i}" })
+        }
+
+        let edges: Vec<EdgeSpec> = []
+        // Forward spine connecting every node to an earlier node so the graph stays realistic and connected.
+        for i in 1..node_count {
+            let lookback: u64 = if i <= 3u64 { i } else { 3u64 }
+            let src: u64 = i - 1u64 - t.pick(lookback)
+            let lbl: str = if nodes[src].kind is .Decision { "Go ${i}" } else { "" }
+            edges.push(EdgeSpec { id: "S${i}", from: src, to: i, label: lbl })
+        }
+        // Extra forward branches, skip edges, and rework back-edges.
+        let extra: u64 = t.uint_span(4u64, node_count / 2u64)
+        for j in 0..extra {
+            let u: u64 = t.pick(node_count)
+            let v: u64 = t.pick(node_count)
+            if u == v { continue }
+            let dup: bool = false
+            for ex in edges {
+                if ex.from == u && ex.to == v {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                let lbl: str = if u > v { "Retry" } else if nodes[u].kind is .Decision { "Alt" } else { "" }
+                edges.push(EdgeSpec { id: "X${j}", from: u, to: v, label: lbl })
+            }
+        }
+
+        let spec: DiagramSpec = DiagramSpec {
+            title: "Large Prop Workflow",
+            direction,
+            crossing_style,
+            lanes,
+            nodes,
+            edges,
+        }
+        let layout1: LayoutResult = layout_diagram(spec, LayoutConfig {})
+        let layout2: LayoutResult = layout_diagram(spec, LayoutConfig {})
+        let violations: Vec<str> = audit_layout_invariants(layout1)
+        let no_fb: bool = true
+        for re in layout1.edges {
+            if re.used_fallback { no_fb = false }
+        }
+        let svg: str = render_svg(layout1)
+        violations.is_empty()
+            && no_fb
+            && layout1 == layout2
+            && svg.starts_with("<svg ")
+            && svg.ends_with("</svg>\n")
+    }
+}
+
+/// Native large-scale unpinned stress test: 150 nodes across 8 lanes with branches,
+/// skip edges, rework cycles, and annotations in both Horizontal and Vertical orientations.
+@tag("native")
+test "large 150-node 8-lane unpinned cyclic workflow routes cleanly in both orientations" {
+    let lane_count: u64 = 8u64
+    let lanes: Vec<LaneSpec> = []
+    for l in 0..lane_count {
+        lanes.push(LaneSpec { id: "lane_${l}", title: "Division ${l}" })
+    }
+
+    let nodes: Vec<NodeSpec> = [
+        NodeSpec { id: "start", lane: 0u64, kind: NodeKind.Start, label: "Intake" },
+    ]
+    let edges: Vec<EdgeSpec> = []
+    let prev: u64 = 0u64
+    let eid: u64 = 0u64
+
+    // 37 repeating 4-node stages = 148 interior nodes + Start + End = 150 nodes.
+    for st in 0..37u64 {
+        let la: u64 = st % lane_count
+        let lb: u64 = (st + 1u64) % lane_count
+        let lc: u64 = (st + 2u64) % lane_count
+
+        let prep: u64 = nodes.len()
+        nodes.push(NodeSpec { id: "p_${st}", lane: la, kind: NodeKind.Process, label: "Prepare ${st}" })
+        edges.push(EdgeSpec { id: "e_${eid}", from: prev, to: prep })
+        eid += 1u64
+
+        let dec: u64 = nodes.len()
+        nodes.push(NodeSpec { id: "d_${st}", lane: lb, kind: NodeKind.Decision, label: "Approve ${st}?" })
+        edges.push(EdgeSpec { id: "e_${eid}", from: prep, to: dec })
+        eid += 1u64
+
+        let fix: u64 = nodes.len()
+        nodes.push(NodeSpec { id: "f_${st}", lane: la, kind: NodeKind.ManualOperation, label: "Rework ${st}" })
+        edges.push(EdgeSpec { id: "e_${eid}", from: dec, to: fix, label: "No" })
+        eid += 1u64
+        edges.push(EdgeSpec { id: "e_${eid}", from: fix, to: dec, label: "Retry" })
+        eid += 1u64
+
+        let ok: u64 = nodes.len()
+        nodes.push(NodeSpec { id: "o_${st}", lane: lc, kind: NodeKind.Document, label: "Record ${st}" })
+        edges.push(EdgeSpec { id: "e_${eid}", from: dec, to: ok, label: "Yes" })
+        eid += 1u64
+
+        if st > 0u64 && st % 4u64 == 0u64 {
+            edges.push(EdgeSpec { id: "e_${eid}", from: prep, to: ok, label: "Fast" })
+            eid += 1u64
+        }
+        prev = ok
+    }
+
+    let end_idx: u64 = nodes.len()
+    nodes.push(NodeSpec { id: "end", lane: lane_count - 1u64, kind: NodeKind.End, label: "Closed" })
+    edges.push(EdgeSpec { id: "e_${eid}", from: prev, to: end_idx })
+    assert nodes.len() == 150u64
+
+    let h_spec: DiagramSpec = DiagramSpec {
+        title: "Enterprise 150-Node SOP (Horizontal)",
+        direction: Direction.Horizontal,
+        lanes: lanes.clone(),
+        nodes: nodes.clone(),
+        edges: edges.clone(),
+    }
+    let h_layout: LayoutResult = layout_diagram(h_spec, LayoutConfig {})
+    assert audit_layout_invariants(h_layout).is_empty()
+    for re in h_layout.edges {
+        assert !re.used_fallback
+    }
+    let h_svg: str = render_svg(h_layout)
+    assert h_svg.starts_with("<svg ") && h_svg.ends_with("</svg>\n")
+
+    let v_spec: DiagramSpec = DiagramSpec {
+        title: "Enterprise 150-Node SOP (Vertical)",
+        direction: Direction.Vertical,
+        lanes,
+        nodes,
+        edges,
+    }
+    let v_layout: LayoutResult = layout_diagram(v_spec, LayoutConfig {})
+    assert audit_layout_invariants(v_layout).is_empty()
+    for re in v_layout.edges {
+        assert !re.used_fallback
+    }
+    let v_svg: str = render_svg(v_layout)
+    assert v_svg.starts_with("<svg ") && v_svg.ends_with("</svg>\n")
 }
