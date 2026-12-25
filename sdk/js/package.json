@@ -1,6 +1,6 @@
 {
   "name": "@jalur/wasm",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Zero-dependency TypeScript/JavaScript WebAssembly SDK for jalur (ISO 5807:1985 swimlane layout, orthogonal A* router, and SVG 1.1 renderer)",
   "type": "module",
   "license": "MIT",

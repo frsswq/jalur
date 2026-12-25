@@ -1,7 +1,7 @@
 namespace jalur
 
 /// Package version printed by `jalur --version`.
-pub const JALUR_VERSION: str = "0.0.1"
+pub const JALUR_VERSION: str = "0.0.2"
 
 /// Built-in 3-lane SOP flowchart demonstrating swimlanes, decision branching,
 /// shared-endpoint trunk merging, feedback loop, and cross-lane routing.

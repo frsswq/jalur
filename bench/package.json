@@ -1,6 +1,6 @@
 {
   "name": "jalur-bench",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "description": "Head-to-head swimlane layout and orthogonal connector routing benchmark for jalur",
