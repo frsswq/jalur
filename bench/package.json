@@ -5,7 +5,9 @@
   "type": "module",
   "description": "Head-to-head swimlane layout and orthogonal connector routing benchmark for jalur",
   "scripts": {
-    "bench": "bun run.mjs"
+    "bench": "bun run.mjs",
+    "audit:bpmn": "bun audit-bpmn.mjs",
+    "audit:bpmn:core": "bun audit-bpmn.mjs --corpora core"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.5",
