@@ -7,7 +7,7 @@
 
 An **ISO 5807:1985 compliant**, formally verified swimlane layout engine, orthogonal connector router, and SVG renderer written in [Blood](https://github.com/anomalyco/blood).
 
-`jalur` (Indonesian for *lane*, *track*, or *route*) pairs with [simpul](https://github.com/frsswq/simpul) to provide a small, fast, portable kernel for cross-functional SOP flowcharts.
+`jalur` (Indonesian for *lane*, *track*, or *route*) provides a small, fast, portable kernel for cross-functional SOP flowcharts.
 
 > **Status:** Built against Blood `0.0.23` (early pre-alpha).
 > Expect compiler and package changes before Blood `1.0`.
@@ -128,8 +128,8 @@ See [SECURITY.md](SECURITY.md) for resource bounds, capability isolation, and vu
 
 ## Limitations and trade-offs
 
-- **Sequential edge routing**: `route_all_edges` routes connectors in input order on a static visibility grid using A* with bend and crossing penalties.
-  This guarantees deterministic output and fast execution, but earlier connectors can claim tracks that force later unrelated connectors onto detours and parallel tracks are not globally nudged.
+- **Sequential edge routing**: `route_all_edges` sorts connectors deterministically by Manhattan distance (short constrained edges first) on a static visibility grid using A* with bend and crossing penalties, plus a stubless retry and a single targeted rip-up-and-reroute pass if any edge falls back.
+  This guarantees deterministic output and fast execution, but earlier connectors can still claim tracks that force later unrelated connectors onto detours and parallel tracks are not globally nudged.
 - **Fallback routing**: If a manual bend point lies inside an obstacle, the grid exceeds `ResourceLimits.max_grid_states`, or no collision-free grid leg exists, the router falls back to a simple L-shaped polyline and sets `RoutedEdge.used_fallback = true`.
   Use `check` or `jalur_check_json` to reject layouts with geometric invariant violations.
 - **Deterministic SipHash key**: Structural validation uses `std.SecureMap.with_key` (SipHash-2-4) with a deterministic key rather than `std.sys.Random` so validation stays pure and deterministic in Wasm without host RNG imports, paired with `ResourceLimits` caps (`max_nodes: 2000`).
