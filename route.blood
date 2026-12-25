@@ -138,32 +138,46 @@ priv fn find_coord(xs: Vec<i64>, target: i64) -> Option<u64> {
     .None
 }
 
-/// Collapses consecutive duplicate points and redundant collinear middle points.
-/// Preserves exact endpoints and every point present in `keep`.
+/// Collapses consecutive duplicate points, 180-degree collinear spikes, and redundant
+/// collinear middle points. Preserves exact endpoints and every point present in `keep`.
 pub fn simplify_polyline(pts: Vec<Point>, keep: Vec<Point>) -> Vec<Point> {
     if pts.len() <= 2u64 { return pts.clone() }
-    let dedup: Vec<Point> = []
-    for p in pts {
-        if dedup.is_empty() || dedup[dedup.len() - 1u64] != p {
-            dedup.push(p)
-        }
-    }
-    if dedup.len() <= 2u64 { return dedup }
 
-    let out: Vec<Point> = [dedup[0]]
-    for i in 1..(dedup.len() - 1u64) {
-        let prev: Point = out[out.len() - 1u64]
-        let cur: Point = dedup[i]
-        let next: Point = dedup[i + 1u64]
-        let pinned: bool = keep.contains(cur)
-        let same_x: bool = prev.x == cur.x && cur.x == next.x
-        let same_y: bool = prev.y == cur.y && cur.y == next.y
-        if pinned || (!same_x && !same_y) {
-            out.push(cur)
+    let cur_pts: Vec<Point> = pts.clone()
+    while true {
+        let dedup: Vec<Point> = []
+        for p in cur_pts {
+            if dedup.is_empty() || dedup[dedup.len() - 1u64] != p {
+                dedup.push(p)
+            }
         }
+        if dedup.len() <= 2u64 { return dedup }
+
+        let out: Vec<Point> = [dedup[0]]
+        for i in 1..(dedup.len() - 1u64) {
+            let prev: Point = out[out.len() - 1u64]
+            let cur: Point = dedup[i]
+            let next: Point = dedup[i + 1u64]
+            let pinned: bool = keep.contains(cur)
+            let same_x: bool = prev.x == cur.x && cur.x == next.x
+            let same_y: bool = prev.y == cur.y && cur.y == next.y
+            if pinned || (!same_x && !same_y) {
+                out.push(cur)
+            }
+        }
+        let last_pt: Point = dedup[dedup.len() - 1u64]
+        if out[out.len() - 1u64] != last_pt {
+            out.push(last_pt)
+        }
+        if out.len() <= 1u64 {
+            return dedup
+        }
+        if out.len() == cur_pts.len() {
+            return out
+        }
+        cur_pts = out
     }
-    out.push(dedup[dedup.len() - 1u64])
-    out
+    cur_pts
 }
 
 /// Precomputed spatial grid-edge index for `O(1)` obstacle and collinear-overlap checks
@@ -719,6 +733,225 @@ pub fn compute_jump_hops(mut edges: Vec<RoutedEdge>) {
     }
 }
 
+/// Attempts to route one edge with optional perpendicular port stubs.
+/// Returns `(points, used_fallback)`.
+priv fn attempt_route_edge(
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    grid_idx: RouteGridIndex,
+    mut scratch: RouterScratch,
+    within_grid_budget: bool,
+    start_pt: Point,
+    end_pt: Point,
+    s_stub: Point,
+    e_stub: Point,
+    manual_bends: Vec<Point>,
+    use_s_stub: bool,
+    use_e_stub: bool,
+) -> (Vec<Point>, bool) {
+    let default_policy: RoutePolicy = RoutePolicy {}
+    let inner_waypoints: Vec<Point> = [if use_s_stub { s_stub } else { start_pt }]
+    for b in manual_bends {
+        inner_waypoints.push(b)
+    }
+    inner_waypoints.push(if use_e_stub { e_stub } else { end_pt })
+
+    let full_pts: Vec<Point> = []
+    if use_s_stub {
+        full_pts.push(start_pt)
+    }
+    let used_fallback: bool = false
+
+    for w_idx in 0..(inner_waypoints.len() - 1u64) {
+        let leg_src: Point = inner_waypoints[w_idx]
+        let leg_dst: Point = inner_waypoints[w_idx + 1u64]
+        let leg_opt: Option<Vec<Point>> = if within_grid_budget {
+            route_leg_astar(
+                xs,
+                ys,
+                leg_src,
+                leg_dst,
+                grid_idx,
+                start_pt,
+                end_pt,
+                default_policy,
+                mut scratch,
+            )
+        } else {
+            .None
+        }
+        let leg: Vec<Point> = match leg_opt {
+            .Some(p) => p,
+            .None => {
+                used_fallback = true
+                if leg_src.x == leg_dst.x || leg_src.y == leg_dst.y {
+                    [leg_src, leg_dst]
+                } else {
+                    [leg_src, Point { x: leg_dst.x, y: leg_src.y }, leg_dst]
+                }
+            }
+        }
+        for p_idx in 0..leg.len() {
+            if full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != leg[p_idx] {
+                full_pts.push(leg[p_idx])
+            }
+        }
+    }
+    if use_e_stub && (full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != end_pt) {
+        full_pts.push(end_pt)
+    }
+
+    (simplify_polyline(full_pts, manual_bends), used_fallback)
+}
+
+/// Deterministic comparison key for routing order: shorter, more constrained edges route first
+/// so long spanning edges detour around them rather than trapping adjacent ports.
+priv fn route_order_less(
+    a_idx: u64,
+    b_idx: u64,
+    dists: Vec<i64>,
+    starts: Vec<Point>,
+    ends: Vec<Point>,
+    edges: Vec<EdgeSpec>,
+) -> bool {
+    if dists[a_idx] != dists[b_idx] { return dists[a_idx] < dists[b_idx] }
+    if starts[a_idx].x != starts[b_idx].x { return starts[a_idx].x < starts[b_idx].x }
+    if starts[a_idx].y != starts[b_idx].y { return starts[a_idx].y < starts[b_idx].y }
+    if ends[a_idx].x != ends[b_idx].x { return ends[a_idx].x < ends[b_idx].x }
+    if ends[a_idx].y != ends[b_idx].y { return ends[a_idx].y < ends[b_idx].y }
+    if edges[a_idx].from != edges[b_idx].from { return edges[a_idx].from < edges[b_idx].from }
+    if edges[a_idx].to != edges[b_idx].to { return edges[a_idx].to < edges[b_idx].to }
+    a_idx < b_idx
+}
+
+/// Executes one full routing pass in `order` and returns routed edges in input order
+/// together with the total number of fallback edges encountered.
+priv fn run_routing_pass(
+    order: Vec<u64>,
+    nodes: Vec<LayoutNode>,
+    edges: Vec<EdgeSpec>,
+    chosen_ports: Vec<(PortSide, PortSide)>,
+    starts: Vec<Point>,
+    ends: Vec<Point>,
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    obstacles: Vec<Rect>,
+    within_grid_budget: bool,
+    mut scratch: RouterScratch,
+    cfg: LayoutConfig,
+) -> (Vec<RoutedEdge>, u64) {
+    let grid_idx: RouteGridIndex = if within_grid_budget {
+        RouteGridIndex.new(xs, ys, obstacles)
+    } else {
+        RouteGridIndex.new([], [], [])
+    }
+
+    let n_edges: u64 = edges.len()
+    let by_orig: Vec<Option<RoutedEdge>> = []
+    for _ in 0..n_edges {
+        by_orig.push(.None)
+    }
+    let fallback_count: u64 = 0u64
+
+    for ord_pos in 0..order.len() {
+        let i: u64 = order[ord_pos]
+        let e: EdgeSpec = edges[i].clone()
+        let fp: PortSide = chosen_ports[i].0
+        let tp: PortSide = chosen_ports[i].1
+        let start_pt: Point = starts[i]
+        let end_pt: Point = ends[i]
+        let s_stub: Point = port_stub(start_pt, fp, cfg.track_gap)
+        let e_stub: Point = port_stub(end_pt, tp, cfg.track_gap)
+
+        // Enforce perpendicular port stubs when clear of obstacles and unrelated segments
+        // so arrowheads enter straight into ports and converging connectors merge onto a trunk.
+        let default_policy: RoutePolicy = RoutePolicy {}
+        let s_stub_seg: Segment = Segment { a: start_pt, b: s_stub }
+        let e_stub_seg: Segment = Segment { a: e_stub, b: end_pt }
+        let use_s_stub: bool = within_grid_budget
+            && indexed_segment_allowed(grid_idx, xs, ys, s_stub_seg, start_pt, end_pt, default_policy)
+        let use_e_stub: bool = within_grid_budget
+            && indexed_segment_allowed(grid_idx, xs, ys, e_stub_seg, start_pt, end_pt, default_policy)
+
+        let first_res: (Vec<Point>, bool) = attempt_route_edge(
+            xs,
+            ys,
+            grid_idx,
+            mut scratch,
+            within_grid_budget,
+            start_pt,
+            end_pt,
+            s_stub,
+            e_stub,
+            e.manual_bends,
+            use_s_stub,
+            use_e_stub,
+        )
+        let clean_pts: Vec<Point> = first_res.0
+        let used_fallback: bool = first_res.1
+
+        // If a stub point landed inside a congested pocket, retry directly from the ports
+        // before falling back to an L-shaped polyline.
+        if used_fallback && within_grid_budget && (use_s_stub || use_e_stub) {
+            let direct_res: (Vec<Point>, bool) = attempt_route_edge(
+                xs,
+                ys,
+                grid_idx,
+                mut scratch,
+                within_grid_budget,
+                start_pt,
+                end_pt,
+                s_stub,
+                e_stub,
+                e.manual_bends,
+                false,
+                false,
+            )
+            if !direct_res.1 {
+                clean_pts = direct_res.0
+                used_fallback = false
+            }
+        }
+
+        if used_fallback {
+            fallback_count += 1u64
+        }
+
+        grid_idx.record_edge(xs, ys, clean_pts, start_pt, end_pt)
+
+        let edge_kind: EdgeKind = if nodes[e.from].kind is .Annotation || nodes[e.to].kind is .Annotation {
+            EdgeKind.Annotation
+        } else {
+            EdgeKind.Flow
+        }
+
+        by_orig[i] = .Some(RoutedEdge {
+            index: i,
+            id: e.id.clone(),
+            from: e.from,
+            to: e.to,
+            label: e.label.clone(),
+            kind: edge_kind,
+            from_kind: nodes[e.from].kind,
+            from_port: fp,
+            to_port: tp,
+            start: start_pt,
+            end: end_pt,
+            points: clean_pts,
+            hops: [],
+            used_fallback,
+        })
+    }
+
+    let routed: Vec<RoutedEdge> = []
+    for i in 0..n_edges {
+        if by_orig[i] is .Some(re) {
+            routed.push(re.clone())
+        }
+    }
+    (routed, fallback_count)
+}
+
 /// Routes all connectors in `edges` around `nodes` with shared-endpoint trunk merging,
 /// parallel track separation, manual bend preservation, and jump-hop calculation.
 pub fn route_all_edges(
@@ -736,10 +969,15 @@ pub fn route_all_edges(
     }
 
     let chosen_ports: Vec<(PortSide, PortSide)> = []
+    let starts: Vec<Point> = []
+    let ends: Vec<Point> = []
+    let dists: Vec<i64> = []
+    let valid_order: Vec<u64> = []
     let port_pts: Vec<Point> = []
     let all_bends: Vec<Point> = []
 
-    for e in edges {
+    for i in 0..edges.len() {
+        let e: EdgeSpec = edges[i].clone()
         if e.from < nodes.len() && e.to < nodes.len() {
             let pair: (PortSide, PortSide) = choose_ports(
                 direction,
@@ -748,15 +986,36 @@ pub fn route_all_edges(
                 e.from_port,
                 e.to_port,
             )
+            let sp: Point = port_point(nodes[e.from].rect, pair.0)
+            let ep: Point = port_point(nodes[e.to].rect, pair.1)
             chosen_ports.push(pair)
-            port_pts.push(port_point(nodes[e.from].rect, pair.0))
-            port_pts.push(port_point(nodes[e.to].rect, pair.1))
+            starts.push(sp)
+            ends.push(ep)
+            dists.push(abs_i64(sp.x - ep.x) + abs_i64(sp.y - ep.y))
+            valid_order.push(i)
+            port_pts.push(sp)
+            port_pts.push(ep)
             for b in e.manual_bends {
                 all_bends.push(b)
             }
         } else {
+            let zero: Point = Point { x: 0i64, y: 0i64 }
             chosen_ports.push((PortSide.Right, PortSide.Left))
+            starts.push(zero)
+            ends.push(zero)
+            dists.push(0i64)
         }
+    }
+
+    // Sort routing order deterministically by Manhattan distance (short constrained edges first).
+    for k in 1..valid_order.len() {
+        let key: u64 = valid_order[k]
+        let pos: u64 = k
+        while pos > 0u64 && route_order_less(key, valid_order[pos - 1u64], dists, starts, ends, edges) {
+            valid_order[pos] = valid_order[pos - 1u64]
+            pos -= 1u64
+        }
+        valid_order[pos] = key
     }
 
     let grid: (Vec<i64>, Vec<i64>) = build_routing_grid(
@@ -774,112 +1033,61 @@ pub fn route_all_edges(
     let num_states: u64 = xs.len() * ys.len() * 5u64
     let within_grid_budget: bool = num_states <= state_budget
     let scratch: RouterScratch = RouterScratch.new(if within_grid_budget { num_states } else { 0u64 })
-    let grid_idx: RouteGridIndex = if within_grid_budget {
-        RouteGridIndex.new(xs, ys, obstacles)
-    } else {
-        RouteGridIndex.new([], [], [])
-    }
 
-    let routed: Vec<RoutedEdge> = []
+    let pass1: (Vec<RoutedEdge>, u64) = run_routing_pass(
+        valid_order,
+        nodes,
+        edges,
+        chosen_ports,
+        starts,
+        ends,
+        xs,
+        ys,
+        obstacles,
+        within_grid_budget,
+        mut scratch,
+        cfg,
+    )
+    let routed: Vec<RoutedEdge> = pass1.0
+    let fb1: u64 = pass1.1
 
-    for i in 0..edges.len() {
-        let e: EdgeSpec = edges[i].clone()
-        if e.from >= nodes.len() || e.to >= nodes.len() { continue }
-
-        let fp: PortSide = chosen_ports[i].0
-        let tp: PortSide = chosen_ports[i].1
-        let start_pt: Point = port_point(nodes[e.from].rect, fp)
-        let end_pt: Point = port_point(nodes[e.to].rect, tp)
-        let s_stub: Point = port_stub(start_pt, fp, cfg.track_gap)
-        let e_stub: Point = port_stub(end_pt, tp, cfg.track_gap)
-
-        // Enforce perpendicular port stubs when clear of obstacles and unrelated segments
-        // so arrowheads enter straight into ports and converging connectors merge onto a trunk.
-        let default_policy: RoutePolicy = RoutePolicy {}
-        let s_stub_seg: Segment = Segment { a: start_pt, b: s_stub }
-        let e_stub_seg: Segment = Segment { a: e_stub, b: end_pt }
-        let use_s_stub: bool = within_grid_budget
-            && indexed_segment_allowed(grid_idx, xs, ys, s_stub_seg, start_pt, end_pt, default_policy)
-        let use_e_stub: bool = within_grid_budget
-            && indexed_segment_allowed(grid_idx, xs, ys, e_stub_seg, start_pt, end_pt, default_policy)
-
-        let inner_waypoints: Vec<Point> = [if use_s_stub { s_stub } else { start_pt }]
-        for b in e.manual_bends {
-            inner_waypoints.push(b)
-        }
-        inner_waypoints.push(if use_e_stub { e_stub } else { end_pt })
-
-        let full_pts: Vec<Point> = []
-        if use_s_stub {
-            full_pts.push(start_pt)
-        }
-        let used_fallback: bool = false
-
-        for w_idx in 0..(inner_waypoints.len() - 1u64) {
-            let leg_src: Point = inner_waypoints[w_idx]
-            let leg_dst: Point = inner_waypoints[w_idx + 1u64]
-            let leg_opt: Option<Vec<Point>> = if within_grid_budget {
-                route_leg_astar(
-                    xs,
-                    ys,
-                    leg_src,
-                    leg_dst,
-                    grid_idx,
-                    start_pt,
-                    end_pt,
-                    default_policy,
-                    mut scratch,
-                )
-            } else {
-                .None
-            }
-            let leg: Vec<Point> = match leg_opt {
-                .Some(p) => p,
-                .None => {
-                    used_fallback = true
-                    if leg_src.x == leg_dst.x || leg_src.y == leg_dst.y {
-                        [leg_src, leg_dst]
-                    } else {
-                        [leg_src, Point { x: leg_dst.x, y: leg_src.y }, leg_dst]
-                    }
-                }
-            }
-            for p_idx in 0..leg.len() {
-                if full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != leg[p_idx] {
-                    full_pts.push(leg[p_idx])
-                }
+    // Targeted rip-up-and-reroute: only runs when pass 1 hit a fallback.
+    // Moves failed edges to the front so they claim open corridors first.
+    if fb1 > 0u64 && within_grid_budget {
+        let failed_flag: Vec<bool> = Vec.filled<bool>(edges.len(), false)
+        for re in routed {
+            if re.used_fallback {
+                failed_flag[re.index] = true
             }
         }
-        if use_e_stub && (full_pts.is_empty() || full_pts[full_pts.len() - 1u64] != end_pt) {
-            full_pts.push(end_pt)
+        let retry_order: Vec<u64> = []
+        for idx in valid_order {
+            if failed_flag[idx] {
+                retry_order.push(idx)
+            }
         }
-
-        let clean_pts: Vec<Point> = simplify_polyline(full_pts, e.manual_bends)
-
-        grid_idx.record_edge(xs, ys, clean_pts, start_pt, end_pt)
-
-        let edge_kind: EdgeKind = if nodes[e.from].kind is .Annotation || nodes[e.to].kind is .Annotation {
-            EdgeKind.Annotation
-        } else {
-            EdgeKind.Flow
+        for idx in valid_order {
+            if !failed_flag[idx] {
+                retry_order.push(idx)
+            }
         }
-
-        routed.push(RoutedEdge {
-            index: i,
-            id: e.id.clone(),
-            from: e.from,
-            to: e.to,
-            label: e.label.clone(),
-            kind: edge_kind,
-            from_kind: nodes[e.from].kind,
-            from_port: fp,
-            to_port: tp,
-            start: start_pt,
-            end: end_pt,
-            points: clean_pts,
-            hops: [],
-            used_fallback,
-        })
+        let pass2: (Vec<RoutedEdge>, u64) = run_routing_pass(
+            retry_order,
+            nodes,
+            edges,
+            chosen_ports,
+            starts,
+            ends,
+            xs,
+            ys,
+            obstacles,
+            within_grid_budget,
+            mut scratch,
+            cfg,
+        )
+        if pass2.1 < fb1 {
+            routed = pass2.0
+        }
     }
 
     compute_jump_hops(mut routed)

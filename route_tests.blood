@@ -591,3 +591,158 @@ priv fn check_hot_geometry_zero_alloc() -> bool {
 test "hot geometry predicates allocate zero heap memory" {
     assert check_hot_geometry_zero_alloc()
 }
+
+test "simplify_polyline removes 180-degree collinear spikes without duplicate endpoints" {
+    let raw: Vec<Point> = [
+        Point { x: 1278i64, y: 180i64 },
+        Point { x: 1292i64, y: 180i64 },
+        Point { x: 1292i64, y: 152i64 },
+        Point { x: 1354i64, y: 152i64 },
+        Point { x: 1354i64, y: 324i64 },
+        Point { x: 1340i64, y: 324i64 },
+        Point { x: 1354i64, y: 324i64 },
+    ]
+    let clean: Vec<Point> = simplify_polyline(raw, [])
+    assert clean.len() == 5u64
+    assert clean[0] == Point { x: 1278i64, y: 180i64 }
+    assert clean[clean.len() - 1u64] == Point { x: 1354i64, y: 324i64 }
+    for i in 0..(clean.len() - 1u64) {
+        assert (Segment { a: clean[i], b: clean[i + 1u64] }).is_orthogonal()
+    }
+}
+
+test "unpinned cyclic workflows avoid column explosion and empty gaps" {
+    // Models an unpinned multi-stage process with rework cycles and a downstream terminal step.
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Unpinned Cyclic Process",
+        direction: Direction.Horizontal,
+        lanes: [
+            LaneSpec { id: "ops", title: "Operations" },
+            LaneSpec { id: "qa", title: "Quality" },
+        ],
+        nodes: [
+            NodeSpec { id: "start", lane: 0u64, kind: NodeKind.Start, label: "Start" },
+            NodeSpec { id: "intake", lane: 0u64, kind: NodeKind.Process, label: "Intake" },
+            NodeSpec { id: "check", lane: 1u64, kind: NodeKind.Decision, label: "Valid?" },
+            NodeSpec { id: "rework", lane: 0u64, kind: NodeKind.Process, label: "Rework" },
+            NodeSpec { id: "approve", lane: 1u64, kind: NodeKind.Decision, label: "Approved?" },
+            NodeSpec { id: "escalate", lane: 0u64, kind: NodeKind.Process, label: "Escalate" },
+            NodeSpec { id: "fulfill", lane: 0u64, kind: NodeKind.Process, label: "Fulfill" },
+            NodeSpec { id: "done", lane: 1u64, kind: NodeKind.End, label: "Done" },
+        ],
+        edges: [
+            EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+            EdgeSpec { id: "e1", from: 1u64, to: 2u64 },
+            EdgeSpec { id: "e2", from: 2u64, to: 3u64, label: "No" },
+            EdgeSpec { id: "e3", from: 3u64, to: 1u64, label: "Retry" },
+            EdgeSpec { id: "e4", from: 2u64, to: 4u64, label: "Yes" },
+            EdgeSpec { id: "e5", from: 4u64, to: 5u64, label: "Hold" },
+            EdgeSpec { id: "e6", from: 5u64, to: 2u64, label: "Recheck" },
+            EdgeSpec { id: "e7", from: 4u64, to: 6u64, label: "Pass" },
+            EdgeSpec { id: "e8", from: 6u64, to: 7u64 },
+        ],
+    }
+    let cols: Vec<u64> = assign_columns(spec)
+    let max_col: u64 = 0u64
+    for c in cols {
+        if c > max_col { max_col = c }
+    }
+    // Ranks must stay compact (0..5) instead of ratcheting to n - 1 (7).
+    assert max_col <= 5u64
+    assert cols[0] == 0u64
+    assert cols[7] > cols[6]
+
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    let violations: Vec<str> = audit_layout_invariants(layout)
+    assert violations.is_empty()
+    for e in layout.edges {
+        assert !e.used_fallback
+    }
+}
+
+test "barycenter slot ordering untangles cross-lane branch crossings" {
+    // Input order deliberately puts `to_bottom` before `to_top` in (lane 0, col 1).
+    // Barycenter sweeps should swap them so `to_top` sits above `to_bottom` with zero crossings.
+    let spec: DiagramSpec = DiagramSpec {
+        title: "Barycenter Untangle",
+        direction: Direction.Horizontal,
+        lanes: [
+            LaneSpec { id: "l0", title: "Top" },
+            LaneSpec { id: "l1", title: "Bottom" },
+        ],
+        nodes: [
+            NodeSpec { id: "start", lane: 0u64, kind: NodeKind.Start, label: "Start", col: .Some(0u64) },
+            NodeSpec { id: "to_bottom", lane: 0u64, kind: NodeKind.Process, label: "Down", col: .Some(1u64) },
+            NodeSpec { id: "to_top", lane: 0u64, kind: NodeKind.Process, label: "Straight", col: .Some(1u64) },
+            NodeSpec { id: "end_top", lane: 0u64, kind: NodeKind.End, label: "Top End", col: .Some(2u64) },
+            NodeSpec { id: "end_bot", lane: 1u64, kind: NodeKind.End, label: "Bot End", col: .Some(2u64) },
+        ],
+        edges: [
+            EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+            EdgeSpec { id: "e1", from: 0u64, to: 2u64 },
+            EdgeSpec { id: "e2", from: 1u64, to: 4u64 },
+            EdgeSpec { id: "e3", from: 2u64, to: 3u64 },
+        ],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    assert audit_layout_invariants(layout).is_empty()
+    // `to_top` (index 2) must be positioned above `to_bottom` (index 1).
+    assert layout.nodes[2].rect.y < layout.nodes[1].rect.y
+    let total_hops: u64 = 0u64
+    for e in layout.edges {
+        assert !e.used_fallback
+        total_hops += e.hops.len()
+    }
+    assert total_hops == 0u64
+}
+
+test "router stays collision-free and invariant under reversed edge input order" {
+    let forward_edges: Vec<EdgeSpec> = [
+        EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+        EdgeSpec { id: "e1", from: 0u64, to: 2u64 },
+        EdgeSpec { id: "e2", from: 1u64, to: 3u64 },
+        EdgeSpec { id: "e3", from: 2u64, to: 3u64 },
+        EdgeSpec { id: "e4", from: 1u64, to: 4u64 },
+        EdgeSpec { id: "e5", from: 3u64, to: 4u64 },
+    ]
+    let reversed_edges: Vec<EdgeSpec> = [
+        EdgeSpec { id: "e5", from: 3u64, to: 4u64 },
+        EdgeSpec { id: "e4", from: 1u64, to: 4u64 },
+        EdgeSpec { id: "e3", from: 2u64, to: 3u64 },
+        EdgeSpec { id: "e2", from: 1u64, to: 3u64 },
+        EdgeSpec { id: "e1", from: 0u64, to: 2u64 },
+        EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+    ]
+    let lanes: Vec<LaneSpec> = [
+        LaneSpec { id: "l0", title: "L0" },
+        LaneSpec { id: "l1", title: "L1" },
+    ]
+    let nodes: Vec<NodeSpec> = [
+        NodeSpec { id: "n0", lane: 0u64, kind: NodeKind.Start, label: "S" },
+        NodeSpec { id: "n1", lane: 0u64, kind: NodeKind.Decision, label: "D1" },
+        NodeSpec { id: "n2", lane: 1u64, kind: NodeKind.Process, label: "P1" },
+        NodeSpec { id: "n3", lane: 1u64, kind: NodeKind.Process, label: "P2" },
+        NodeSpec { id: "n4", lane: 0u64, kind: NodeKind.End, label: "E" },
+    ]
+    let fwd: LayoutResult = layout_diagram(
+        DiagramSpec { title: "Fwd", lanes: lanes.clone(), nodes: nodes.clone(), edges: forward_edges },
+        LayoutConfig {},
+    )
+    let rev: LayoutResult = layout_diagram(
+        DiagramSpec { title: "Rev", lanes, nodes, edges: reversed_edges },
+        LayoutConfig {},
+    )
+    assert audit_layout_invariants(fwd).is_empty()
+    assert audit_layout_invariants(rev).is_empty()
+    let fwd_hops: u64 = 0u64
+    let rev_hops: u64 = 0u64
+    for e in fwd.edges {
+        assert !e.used_fallback
+        fwd_hops += e.hops.len()
+    }
+    for e in rev.edges {
+        assert !e.used_fallback
+        rev_hops += e.hops.len()
+    }
+    assert fwd_hops == rev_hops
+}
