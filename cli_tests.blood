@@ -494,3 +494,176 @@ test "property: bad UTF-8, malformed JSON, and resource-limit bombs are safely r
         !rep.valid && !rep.issues.is_empty() && rep.issues[0].code == want_code
     }
 }
+
+/// Implicit invariant #1: XML metacharacters in `SvgTheme` overrides, metadata, titles,
+/// lane/node/edge IDs, and labels are always escaped so rendered SVG never allows injection.
+test "property: SVG export escapes XML metacharacters across theme overrides and all text fields" {
+    verify.property(.{ name: "svg_xml_escaping", seed: 8001u64, trials: 32u64 }) { mut t =>
+        let payloads: Vec<str> = [
+            "\"/><script>alert(1)</script><rect fill=\"",
+            "A & B < C > D 'quoted' \"double\"",
+            "font\" onload=\"evil()",
+            "<img src=x onerror=1>",
+        ]
+        let p0: str = payloads[t.pick(payloads.len())].clone()
+        let p1: str = payloads[t.pick(payloads.len())].clone()
+        let p2: str = payloads[t.pick(payloads.len())].clone()
+        let preset: ThemePreset = match t.pick(3u64) {
+            0u64 => ThemePreset.Light,
+            1u64 => ThemePreset.Dark,
+            _ => ThemePreset.Print,
+        }
+        let spec: DiagramSpec = DiagramSpec {
+            title: p0.clone(),
+            theme: .Some(SvgTheme {
+                preset,
+                font_family: p1.clone(),
+                background: .Some(p0.clone()),
+                stroke: .Some(p2.clone()),
+                text: .Some(p1.clone()),
+                lane_header_fill: .Some(p0.clone()),
+                lane_even_fill: .Some(p2.clone()),
+                lane_odd_fill: .Some(p1.clone()),
+            }),
+            metadata: .Some(DocumentMetadata {
+                document_id: p0.clone(),
+                revision: p1.clone(),
+                owner: p2.clone(),
+            }),
+            lanes: [LaneSpec { id: p0.clone(), title: p1.clone() }],
+            nodes: [
+                NodeSpec { id: p0.clone(), lane: 0u64, kind: NodeKind.Start, label: p1.clone() },
+                NodeSpec { id: "end_${t.pick(99u64)}", lane: 0u64, kind: NodeKind.End, label: p2.clone() },
+            ],
+            edges: [EdgeSpec { id: p2.clone(), from: 0u64, to: 1u64, label: p0 }],
+        }
+        let svg: str = render_svg(layout_diagram(spec, LayoutConfig {}))
+        svg.starts_with("<svg ")
+            && svg.ends_with("</svg>\n")
+            && !svg.contains("<script>")
+            && !svg.contains("<img ")
+            && !svg.contains("onload=\"evil()")
+    }
+}
+
+/// Implicit invariants #2 & #3: invalid `LayoutConfig` dimensions and over-limit strings
+/// in lanes, node/edge IDs, theme, and metadata are rejected consistently by `validate_resource_limits`,
+/// `check_diagram`, `jalur_layout_json`, and `jalur_check_json`.
+test "property: invalid LayoutConfig dimensions and over-limit strings are rejected across all APIs" {
+    verify.property(.{ name: "config_and_string_limits", seed: 8002u64, trials: 36u64 }) { mut t =>
+        let mode: u64 = t.pick(9u64)
+        let big: str = ""
+        for _ in 0..130u64 { big.push("abcdefgh") }
+
+        let spec: DiagramSpec = DiagramSpec {
+            title: "LimitTest",
+            lanes: [LaneSpec { id: "l0", title: "Ops" }],
+            nodes: [
+                NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "S" },
+                NodeSpec { id: "e", lane: 0u64, kind: NodeKind.End, label: "E" },
+            ],
+            edges: [EdgeSpec { id: "e0", from: 0u64, to: 1u64 }],
+        }
+        let want_code: str = "limit_config"
+
+        if mode == 0u64 {
+            spec.config = .Some(LayoutConfig { node_w: -(t.pick(50u64).to_i64()) })
+        } else if mode == 1u64 {
+            spec.config = .Some(LayoutConfig { node_h: -(t.pick(50u64).to_i64()) })
+        } else if mode == 2u64 {
+            spec.config = .Some(LayoutConfig { track_gap: -(t.pick(20u64).to_i64()) })
+        } else if mode == 3u64 {
+            spec.config = .Some(LayoutConfig { lane_pad_x: -(1i64 + t.pick(100u64).to_i64()) })
+        } else if mode == 4u64 {
+            spec.config = .Some(LayoutConfig { cell_w: 10001i64 + t.pick(50000u64).to_i64() })
+        } else if mode == 5u64 {
+            spec.lanes[0].title = big
+            want_code = "limit_label_bytes"
+        } else if mode == 6u64 {
+            spec.nodes[0].id = big
+            want_code = "limit_label_bytes"
+        } else if mode == 7u64 {
+            spec.edges[0].id = big
+            want_code = "limit_label_bytes"
+        } else {
+            spec.theme = .Some(SvgTheme { background: .Some(big) })
+            want_code = "limit_label_bytes"
+        }
+
+        let rep: ValidationReport = check_diagram(spec, LayoutConfig {})
+        if rep.valid || rep.issues.is_empty() || rep.issues[0].code != want_code {
+            return false
+        }
+        let raw: Vec<u8> = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+        let out: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let lr: i32 = jalur_layout_json(raw.view_of(), mut out.slice_mut(0u64, 64u64))
+        let cn: i32 = jalur_check_json(raw.view_of(), mut out.slice_mut(0u64, 8192u64))
+        if lr != -1i32 || cn <= 0i32 { return false }
+        let txt: str = std.text.from_utf8_slice(out.view_of()[0..cn.to_u64()]) catch { std.Malformed { .. } => return false }
+        let ffi_rep: ValidationReport = std.json.decode<ValidationReport>(txt) catch { std.json.Bad { .. } => return false }
+        !ffi_rep.valid && !ffi_rep.issues.is_empty() && ffi_rep.issues[0].code == want_code
+    }
+}
+
+/// Bug class 6 (b16fbe7, 8eec86d): FFI buffer-sizing contract returns exact `-required_bytes`
+/// (`<= -2`) when undersized and matches `check_diagram` exactly on retry.
+test "property: FFI buffer sizing and jalur_check_json match check_diagram across random specs" {
+    verify.property(.{ name: "ffi_sizing_and_check_parity", seed: 8003u64, trials: 20u64 }) { mut t =>
+        let valid_graph: bool = t.bool()
+        let nodes: Vec<NodeSpec> = [
+            NodeSpec { id: "s", lane: 0u64, kind: NodeKind.Start, label: "Start" },
+            NodeSpec { id: "m", lane: 0u64, kind: if valid_graph { NodeKind.Process } else { NodeKind.Decision }, label: "Mid" },
+            NodeSpec { id: "e", lane: 0u64, kind: NodeKind.End, label: "End" },
+        ]
+        let edges: Vec<EdgeSpec> = [
+            EdgeSpec { id: "e0", from: 0u64, to: 1u64 },
+            EdgeSpec { id: "e1", from: 1u64, to: 2u64 },
+        ]
+        let spec: DiagramSpec = DiagramSpec {
+            title: "FFI ${t.pick(1000u64)}",
+            lanes: [LaneSpec { id: "l0", title: "Ops" }],
+            nodes,
+            edges,
+        }
+        let expected: ValidationReport = check_diagram(spec, LayoutConfig {})
+        let raw: Vec<u8> = std.bytes.of_str(std.json.encode<DiagramSpec>(spec))
+
+        // Undersized probe must return negative required length `<= -2`.
+        let probe_len: u64 = t.pick(16u64)
+        let tiny: Vec<u8> = Vec.filled<u8>(probe_len, 0u8)
+        let needed: i32 = jalur_check_json(raw.view_of(), mut tiny.slice_mut(0u64, probe_len))
+        if needed > -2i32 { return false }
+
+        let cap: u64 = (-needed).to_u64()
+        let exact_buf: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+        let written: i32 = jalur_check_json(raw.view_of(), mut exact_buf.slice_mut(0u64, cap))
+        if written != -needed { return false }
+
+        let txt: str = std.text.from_utf8_slice(exact_buf.view_of()) catch { std.Malformed { .. } => return false }
+        let decoded: ValidationReport = std.json.decode<ValidationReport>(txt) catch { std.json.Bad { .. } => return false }
+        decoded == expected
+    }
+}
+
+/// Implicit invariant #9: `wrap_label_lines` terminates safely on multi-byte UTF-8 and arbitrary widths.
+test "property: wrap_label_lines respects UTF-8 boundaries and produces non-empty lines" {
+    verify.property(.{ name: "wrap_label_utf8_safety", seed: 8004u64, trials: 40u64 }) { mut t =>
+        let tokens: Vec<str> = ["alpha", "überprüfen", "日本語テスト", "🚀workflow🎯", "verylongunbreakabletoken123456789", " ", "\n"]
+        let s: str = ""
+        let parts: u64 = t.uint_span(1u64, 8u64)
+        for _ in 0..parts {
+            s.push(tokens[t.pick(tokens.len())])
+            if t.bool() { s.push(" ") }
+        }
+        let max_c: u64 = t.pick(24u64)
+        let lines: Vec<str> = wrap_label_lines(s, max_c)
+        if s.trim().is_empty() {
+            return lines.is_empty()
+        }
+        if lines.is_empty() { return false }
+        for line in lines {
+            if line.is_empty() { return false }
+        }
+        true
+    }
+}

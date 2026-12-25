@@ -88,7 +88,7 @@
       "required": ["id", "title"],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 1024 },
         "title": { "type": "string", "maxLength": 1024 }
       }
     },
@@ -97,7 +97,7 @@
       "required": ["id", "lane", "kind", "label"],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 1024 },
         "lane": { "type": "integer", "minimum": 0 },
         "kind": { "$ref": "#/$defs/NodeKind" },
         "label": { "type": "string", "maxLength": 1024 },
@@ -114,7 +114,7 @@
       "required": ["id", "from", "to"],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 1024 },
         "from": { "type": "integer", "minimum": 0 },
         "to": { "type": "integer", "minimum": 0 },
         "label": { "type": "string", "default": "", "maxLength": 1024 },
@@ -136,17 +136,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "cell_w": { "type": "integer", "default": 220 },
-        "cell_h": { "type": "integer", "default": 112 },
-        "node_w": { "type": "integer", "default": 144 },
-        "node_h": { "type": "integer", "default": 56 },
-        "lane_pad_x": { "type": "integer", "default": 40 },
-        "lane_pad_y": { "type": "integer", "default": 32 },
-        "header_w": { "type": "integer", "default": 148 },
-        "header_h": { "type": "integer", "default": 44 },
-        "track_gap": { "type": "integer", "default": 14 },
-        "margin": { "type": "integer", "default": 28 },
-        "title_h": { "type": "integer", "default": 48 }
+        "cell_w": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 220 },
+        "cell_h": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 112 },
+        "node_w": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 144 },
+        "node_h": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 56 },
+        "lane_pad_x": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 40 },
+        "lane_pad_y": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 32 },
+        "header_w": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 148 },
+        "header_h": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 44 },
+        "track_gap": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 14 },
+        "margin": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 28 },
+        "title_h": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 48 }
       }
     },
     "SvgTheme": {

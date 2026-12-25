@@ -580,3 +580,85 @@ test "concrete editor undo restores exact prior state and clears stale bends on 
     let layout: LayoutResult = layout_diagram(ed.to_diagram(), LayoutConfig {})
     assert audit_layout_invariants(layout).is_empty()
 }
+
+/// Bug class 7 (b16fbe7, f6db2cc) & implicit invariant #4: random multi-step interactive
+/// edit sequences across arbitrary `lane_count`/`max_nodes`/`max_undo` (including out-of-range
+/// constructor inputs) preserve no orphan bends, no self-loops, exact undo restore, bounded
+/// history depth, shift-safe `EditorView` packing, and valid routed layout output.
+test "property: random editor sequences preserve invariants, bounded undo, and shift-safe views" {
+    verify.property(.{ name: "editor_random_sequences", seed: 7007u64, trials: 40u64 }) { mut t =>
+        let raw_lanes: u8 = t.uint_span(1u64, 6u64).to_u8()
+        let raw_nodes: u8 = t.uint_span(1u64, 6u64).to_u8()
+        let max_undo: u8 = t.pick(6u64).to_u8()
+        let ed: DiagramEditor = DiagramEditor.new(raw_lanes, raw_nodes, max_undo)
+        if ed.lane_count > 4u8 || ed.max_nodes > 4u8 { return false }
+
+        let steps: u64 = t.uint_span(8u64, 24u64)
+        for _ in 0..steps {
+            let kind: u64 = t.pick(7u64)
+            let act: EditAction = if kind == 0u64 {
+                EditAction.AddNode { lane: t.pick(5u64).to_u8() }
+            } else if kind == 1u64 {
+                EditAction.MoveNode { node: t.pick(5u64).to_u8(), to_lane: t.pick(5u64).to_u8() }
+            } else if kind == 2u64 {
+                EditAction.Connect { from: t.pick(5u64).to_u8(), to: t.pick(5u64).to_u8() }
+            } else if kind == 3u64 {
+                EditAction.Disconnect { from: t.pick(5u64).to_u8(), to: t.pick(5u64).to_u8() }
+            } else if kind == 4u64 {
+                EditAction.PinBend { from: t.pick(5u64).to_u8(), to: t.pick(5u64).to_u8() }
+            } else if kind == 5u64 {
+                EditAction.ClearBend { from: t.pick(5u64).to_u8(), to: t.pick(5u64).to_u8() }
+            } else {
+                EditAction.Undo
+            }
+
+            let prev_snap: Option<EditorSnapshot> = if !ed.history.is_empty() {
+                .Some(ed.history[ed.history.len() - 1u64].clone())
+            } else {
+                .None
+            }
+            let accepted: bool = try {
+                ed.apply_edit(act)?
+                true
+            } catch {
+                EditRefused { .. } => false
+            }
+
+            if accepted && act is .Undo {
+                if prev_snap is .Some(ps) {
+                    if ed.node_lanes != ps.node_lanes || ed.edges != ps.edges || ed.pinned_bends != ps.pinned_bends {
+                        return false
+                    }
+                }
+            }
+
+            // Core safety invariants after every single step.
+            if ed.history.len() > ed.max_undo.to_u64() { return false }
+            if ed.node_lanes.len() > ed.max_nodes.to_u64() { return false }
+            let n: u64 = ed.node_lanes.len()
+            let v: EditorView = ed.to_view()
+            if v.node_count.to_u64() != n || v.undo_depth.to_u64() != ed.history.len() { return false }
+            for i in 0..n {
+                if ed.node_lanes[i] >= ed.lane_count { return false }
+                if view_node_lane(v, i.to_u8()) != ed.node_lanes[i] { return false }
+            }
+            for e in ed.edges {
+                if e.0 == e.1 || e.0.to_u64() >= n || e.1.to_u64() >= n { return false }
+                if (v.edge_mask & edge_bit(e.0, e.1)) == 0u16 { return false }
+            }
+            // No orphan bends: every pinned bend must belong to an existing edge.
+            if (v.bend_mask & ~v.edge_mask) != 0u16 { return false }
+            for b in ed.pinned_bends {
+                let exists: bool = for e in ed.edges { if e == b { break true } } else { false }
+                if !exists { return false }
+            }
+        }
+
+        // Shift-safety for out-of-range bit-packing queries.
+        if edge_bit(4u8, 0u8) != 0u16 || edge_bit(0u8, 4u8) != 0u16 || view_node_lane(ed.to_view(), 20u8) != 0u8 {
+            return false
+        }
+        // Resulting diagram always lays out without geometric invariant violations.
+        audit_layout_invariants(layout_diagram(ed.to_diagram(), LayoutConfig {})).is_empty()
+    }
+}

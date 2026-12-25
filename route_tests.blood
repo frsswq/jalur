@@ -1183,3 +1183,210 @@ test "large 150-node 8-lane unpinned cyclic workflow routes cleanly in both orie
     let v_svg: str = render_svg(v_layout)
     assert v_svg.starts_with("<svg ") && v_svg.ends_with("</svg>\n")
 }
+
+/// Bug class 1 (364b35a): unpinned cyclic graphs never explode column ranks past `n - 1`
+/// and produce valid layouts across arbitrary nested and disconnected cycles.
+test "property: unpinned cyclic graphs keep compact column bounds without explosion" {
+    verify.property(.{ name: "cyclic_column_bounds", seed: 3641u64, trials: 12u64 }) { mut t =>
+        let lane_count: u64 = t.uint_span(1u64, 3u64)
+        let node_count: u64 = t.uint_span(3u64, 7u64)
+        let edge_count: u64 = t.uint_span(node_count, node_count * 2u64)
+        let lanes: Vec<LaneSpec> = [LaneSpec { id: "L${l}", title: "L${l}" } for l in 0..lane_count]
+        let nodes: Vec<NodeSpec> = []
+        for i in 0..node_count {
+            let kind: NodeKind = if i == 0u64 && t.bool() { NodeKind.Start } else { NodeKind.Process }
+            nodes.push(NodeSpec { id: "N${i}", lane: t.pick(lane_count), kind, label: "N${i}" })
+        }
+        let edges: Vec<EdgeSpec> = []
+        for e in 0..edge_count {
+            let u: u64 = t.pick(node_count)
+            let v: u64 = t.pick(node_count)
+            if u != v {
+                edges.push(EdgeSpec { id: "E${e}", from: u, to: v })
+            }
+        }
+        let spec: DiagramSpec = DiagramSpec { title: "Cyclic", lanes, nodes, edges }
+        let cols: Vec<u64> = assign_columns(spec)
+        if cols.len() != node_count { return false }
+        for c in cols {
+            if c >= node_count { return false }
+        }
+        let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+        audit_layout_invariants(layout).is_empty()
+    }
+}
+
+/// Bug class 2 (364b35a): `simplify_polyline` removes 180-degree spikes and duplicates,
+/// preserves endpoints and all `keep` waypoints, keeps every segment orthogonal, and is idempotent.
+test "property: simplify_polyline is orthogonal, idempotent, and preserves endpoints and pins" {
+    verify.property(.{ name: "simplify_polyline_laws", seed: 3642u64, trials: 64u64 }) { mut t =>
+        let steps: u64 = t.uint_span(2u64, 14u64)
+        let pts: Vec<Point> = [Point { x: 0i64, y: 0i64 }]
+        let cur: Point = Point { x: 0i64, y: 0i64 }
+        for _ in 0..steps {
+            let act: u64 = t.pick(6u64)
+            if act == 0u64 {
+                // Consecutive duplicate point.
+                pts.push(cur)
+            } else if act == 1u64 && pts.len() >= 2u64 {
+                // Deliberate 180-degree collinear spike back to previous point.
+                cur = pts[pts.len() - 2u64]
+                pts.push(cur)
+            } else {
+                let d: i64 = (t.uint_span(1u64, 4u64) * 10u64).to_i64()
+                let dir: u64 = t.pick(4u64)
+                cur = if dir == 0u64 {
+                    Point { x: cur.x + d, y: cur.y }
+                } else if dir == 1u64 {
+                    Point { x: cur.x - d, y: cur.y }
+                } else if dir == 2u64 {
+                    Point { x: cur.x, y: cur.y + d }
+                } else {
+                    Point { x: cur.x, y: cur.y - d }
+                }
+                pts.push(cur)
+            }
+        }
+        let keep: Vec<Point> = []
+        if pts.len() > 2u64 && t.bool() {
+            keep.push(pts[t.uint_span(1u64, pts.len() - 2u64)])
+        }
+
+        let clean: Vec<Point> = simplify_polyline(pts, keep)
+        let twice: Vec<Point> = simplify_polyline(clean, keep)
+        if clean != twice { return false }
+        if clean.is_empty() { return false }
+        if clean[0] != pts[0] || clean[clean.len() - 1u64] != pts[pts.len() - 1u64] { return false }
+        for kp in keep {
+            if !clean.contains(kp) { return false }
+        }
+        for i in 0..(clean.len() - 1u64) {
+            if clean[i] == clean[i + 1u64] { return false }
+            if !(Segment { a: clean[i], b: clean[i + 1u64] }).is_orthogonal() { return false }
+        }
+        true
+    }
+}
+
+/// Bug class 3 (364b35a, 922af10): arbitrary Fisher-Yates permutations of `spec.edges`
+/// produce identical column ranks, node coordinates, crossing counts, and bend totals.
+test "property: arbitrary edge permutations preserve ranks, node placement, bends, and crossings" {
+    verify.property(.{ name: "edge_permutation_invariance", seed: 3643u64, trials: 20u64 }) { mut t =>
+        let lane_count: u64 = t.uint_span(1u64, 3u64)
+        let node_count: u64 = t.uint_span(4u64, 8u64)
+        let lanes: Vec<LaneSpec> = [LaneSpec { id: "L${l}", title: "L${l}" } for l in 0..lane_count]
+        let nodes: Vec<NodeSpec> = []
+        for i in 0..node_count {
+            let kind: NodeKind = if i == 0u64 { NodeKind.Start } else if i + 1u64 == node_count { NodeKind.End } else if t.pick(4u64) == 0u64 { NodeKind.Annotation } else { NodeKind.Process }
+            nodes.push(NodeSpec { id: "N${i}", lane: t.pick(lane_count), kind, label: "Step ${i}" })
+        }
+        let edges: Vec<EdgeSpec> = []
+        let target_e: u64 = t.uint_span(4u64, 10u64)
+        for e in 0..target_e {
+            let u: u64 = t.pick(node_count)
+            let v: u64 = t.pick(node_count)
+            if u == v { continue }
+            let dup: bool = for ex in edges { if ex.from == u && ex.to == v { break true } } else { false }
+            if !dup { edges.push(EdgeSpec { id: "E${e}", from: u, to: v }) }
+        }
+        // Fisher-Yates shuffle of `edges`.
+        let shuffled: Vec<EdgeSpec> = edges.clone()
+        let k: u64 = shuffled.len()
+        while k > 1u64 {
+            k -= 1u64
+            let j: u64 = t.pick(k + 1u64)
+            let tmp: EdgeSpec = shuffled[k].clone()
+            shuffled[k] = shuffled[j].clone()
+            shuffled[j] = tmp
+        }
+
+        let s1: DiagramSpec = DiagramSpec { title: "Perm", lanes: lanes.clone(), nodes: nodes.clone(), edges }
+        let s2: DiagramSpec = DiagramSpec { title: "Perm", lanes, nodes, edges: shuffled }
+        let l1: LayoutResult = layout_diagram(s1, LayoutConfig {})
+        let l2: LayoutResult = layout_diagram(s2, LayoutConfig {})
+        if l1.nodes != l2.nodes { return false }
+        if !audit_layout_invariants(l1).is_empty() || !audit_layout_invariants(l2).is_empty() { return false }
+        let b1: u64 = 0u64
+        let b2: u64 = 0u64
+        let h1: u64 = 0u64
+        let h2: u64 = 0u64
+        for e in l1.edges { h1 += e.hops.len(); if e.points.len() > 2u64 { b1 += e.points.len() - 2u64 } }
+        for e in l2.edges { h2 += e.hops.len(); if e.points.len() > 2u64 { b2 += e.points.len() - 2u64 } }
+        b1 == b2 && h1 == h2
+    }
+}
+
+/// Bug classes 4 & 5 (b16fbe7, 922af10): metamorphic Horizontal vs. Vertical parity
+/// verifies identical column ranks, contiguous non-overlapping swimlane bands, monotone
+/// rank axes, zero fallbacks, and zero geometric violations across both orientations.
+test "property: horizontal and vertical layouts uphold metamorphic band and rank parity" {
+    verify.property(.{ name: "orientation_metamorphic_parity", seed: 9221u64, trials: 8u64 }) { mut t =>
+        let lane_count: u64 = t.uint_span(2u64, 3u64)
+        let node_count: u64 = t.uint_span(3u64, 6u64)
+        let lanes: Vec<LaneSpec> = [LaneSpec { id: "L${l}", title: "Lane ${l}" } for l in 0..lane_count]
+        let nodes: Vec<NodeSpec> = []
+        for i in 0..node_count {
+            let kind: NodeKind = if i == 0u64 { NodeKind.Start } else if i + 1u64 == node_count { NodeKind.End } else if t.pick(3u64) == 0u64 { NodeKind.Decision } else { NodeKind.Process }
+            nodes.push(NodeSpec { id: "N${i}", lane: t.pick(lane_count), kind, label: "Task ${i}" })
+        }
+        let edges: Vec<EdgeSpec> = []
+        for i in 1..node_count {
+            edges.push(EdgeSpec { id: "E${i}", from: t.pick(i), to: i })
+        }
+        if node_count >= 4u64 {
+            edges.push(EdgeSpec { id: "Back", from: node_count - 2u64, to: 1u64 })
+        }
+
+        let h_lay: LayoutResult = layout_diagram(
+            DiagramSpec { title: "Orient", direction: Direction.Horizontal, lanes: lanes.clone(), nodes: nodes.clone(), edges: edges.clone() },
+            LayoutConfig {},
+        )
+        let v_lay: LayoutResult = layout_diagram(
+            DiagramSpec { title: "Orient", direction: Direction.Vertical, lanes, nodes, edges },
+            LayoutConfig {},
+        )
+        if !audit_layout_invariants(h_lay).is_empty() || !audit_layout_invariants(v_lay).is_empty() {
+            return false
+        }
+        // Adjacent swimlane bands must sit flush with zero gaps or overlaps.
+        for l in 1..lane_count {
+            if h_lay.lanes[l].content.y != h_lay.lanes[l - 1u64].content.y + h_lay.lanes[l - 1u64].content.h {
+                return false
+            }
+            if v_lay.lanes[l].content.x != v_lay.lanes[l - 1u64].content.x + v_lay.lanes[l - 1u64].content.w {
+                return false
+            }
+        }
+        // Identical rank assignments and strictly monotone flow axis across columns.
+        for i in 0..node_count {
+            if h_lay.nodes[i].col != v_lay.nodes[i].col { return false }
+            for j in 0..node_count {
+                if h_lay.nodes[i].col < h_lay.nodes[j].col {
+                    if h_lay.nodes[i].rect.x >= h_lay.nodes[j].rect.x { return false }
+                    if v_lay.nodes[i].rect.y >= v_lay.nodes[j].rect.y { return false }
+                }
+            }
+        }
+        for re in h_lay.edges { if re.used_fallback { return false } }
+        for re in v_lay.edges { if re.used_fallback { return false } }
+        true
+    }
+}
+
+/// Regression test for implicit invariant #5: self-loop with identical ports still produces
+/// a valid >=2-point orthogonal polyline passing `audit_layout_invariants` (while ISO 5807
+/// validator rejects `iso5807_self_loop`).
+test "self-loop with identical ports keeps valid orthogonal polyline without invariant violations" {
+    let spec: DiagramSpec = DiagramSpec {
+        title: "SelfLoop",
+        lanes: [LaneSpec { id: "l0", title: "L0" }],
+        nodes: [NodeSpec { id: "n0", lane: 0u64, kind: NodeKind.Process, label: "P" }],
+        edges: [EdgeSpec { id: "e0", from: 0u64, to: 0u64, from_port: .Some(PortSide.Right), to_port: .Some(PortSide.Right) }],
+    }
+    let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
+    assert audit_layout_invariants(layout).is_empty()
+    assert layout.edges.len() == 1u64
+    assert layout.edges[0].points.len() >= 2u64
+    let rep: ValidationReport = validate_diagram(spec)
+    assert !rep.valid
+}

@@ -18,7 +18,7 @@ pub enum EditAction {
 pub struct EditorView {
     pub lane_count: u8,
     pub node_count: u8,
-    /// Two bits per node (up to 4 lanes, up to 8 nodes) packing each node's lane index.
+    /// Two bits per node (up to 4 lanes, up to 4 nodes) packing each node's lane index.
     pub node_lanes: u32,
     /// Bitmask of directed edges `(from * 4 + to)` for nodes `0..4`.
     pub edge_mask: u16,
@@ -28,21 +28,23 @@ pub struct EditorView {
     pub undo_depth: u8,
 }
 
-/// Returns the lane index stored for `node` in packed `node_lanes`.
+/// Returns the lane index stored for `node` in packed `node_lanes` (`0` if `node >= 16`).
 pub fn view_node_lane(v: EditorView, node: u8) -> u8 {
+    if node >= 16u8 { return 0u8 }
     ((v.node_lanes >> (node.to_u32() * 2u32)) & 3u32).to_u8()
 }
 
-/// Updates the lane index for `node` in packed `node_lanes`.
+/// Updates the lane index for `node` in packed `node_lanes` (no-op if `node >= 16`).
 pub fn set_node_lane(lanes: u32, node: u8, lane: u8) -> u32 {
+    if node >= 16u8 { return lanes }
     let shift: u32 = node.to_u32() * 2u32
     (lanes & ~(3u32 << shift)) | ((lane.to_u32() & 3u32) << shift)
 }
 
-/// Bit index for directed edge `(from -> to)` in a 4-node compact mask.
+/// Bit index for directed edge `(from -> to)` in a 4-node compact mask (`0` if out of `0..4`).
 pub fn edge_bit(from: u8, to: u8) -> u16 {
-    let shift: u16 = from.to_u16() * 4u16 + to.to_u16()
-    1u16 << shift
+    if from >= 4u8 || to >= 4u8 { return 0u16 }
+    1u16 << (from.to_u16() * 4u16 + to.to_u16())
 }
 
 /// Concrete stateful interactive swimlane diagram editor with bounded undo history.
@@ -79,10 +81,11 @@ pub struct FullEditorSave {
 pub struct EditRefused {}
 
 /// Creates an empty interactive editor with `lane_count` lanes and bounded node/undo caps.
+/// Clamps `lane_count` and `max_nodes` to `<= 4` so `EditorView` bit-packing stays exact.
 pub fn DiagramEditor.new(lane_count: u8, max_nodes: u8, max_undo: u8) -> DiagramEditor {
     DiagramEditor {
-        lane_count,
-        max_nodes,
+        lane_count: if lane_count > 4u8 { 4u8 } else { lane_count },
+        max_nodes: if max_nodes > 4u8 { 4u8 } else { max_nodes },
         max_undo,
         node_lanes: [],
         edges: [],
@@ -91,23 +94,15 @@ pub fn DiagramEditor.new(lane_count: u8, max_nodes: u8, max_undo: u8) -> Diagram
     }
 }
 
-priv fn DiagramEditor.snapshot(ed: DiagramEditor) -> EditorSnapshot {
-    EditorSnapshot {
+priv fn DiagramEditor.push_undo(mut ed: DiagramEditor) {
+    if ed.max_undo == 0u8 { return }
+    let snap: EditorSnapshot = EditorSnapshot {
         node_lanes: ed.node_lanes.clone(),
         edges: ed.edges.clone(),
         pinned_bends: ed.pinned_bends.clone(),
     }
-}
-
-priv fn DiagramEditor.push_undo(mut ed: DiagramEditor) {
-    if ed.max_undo == 0u8 { return }
-    let snap: EditorSnapshot = ed.snapshot()
     if ed.history.len() >= ed.max_undo.to_u64() {
-        let trimmed: Vec<EditorSnapshot> = []
-        for i in 1..ed.history.len() {
-            trimmed.push(ed.history[i].clone())
-        }
-        ed.history = trimmed
+        ed.history = [ed.history[i].clone() for i in 1..ed.history.len()]
     }
     ed.history.push(move snap)
 }
@@ -120,13 +115,7 @@ priv fn has_pair(pairs: Vec<(u8, u8)>, a: u8, b: u8) -> bool {
 }
 
 priv fn remove_pair(pairs: Vec<(u8, u8)>, a: u8, b: u8) -> Vec<(u8, u8)> {
-    let out: Vec<(u8, u8)> = []
-    for p in pairs {
-        if !(p.0 == a && p.1 == b) {
-            out.push(p)
-        }
-    }
-    out
+    [p for p in pairs if !(p.0 == a && p.1 == b)]
 }
 
 /// Applies one edit action to the concrete editor, preserving all structural invariants.
@@ -148,30 +137,18 @@ pub fn DiagramEditor.apply_edit(mut ed: DiagramEditor, act: EditAction) fails { 
             }
             ed.push_undo()
             ed.node_lanes[node.to_u64()] = to_lane
-            // Moving a node invalidates manual bends attached to that node so routes stay valid.
-            let kept: Vec<(u8, u8)> = []
-            for b in ed.pinned_bends {
-                if b.0 != node && b.1 != node {
-                    kept.push(b)
-                }
-            }
-            ed.pinned_bends = kept
+            ed.pinned_bends = [b for b in ed.pinned_bends if b.0 != node && b.1 != node]
         }
         EditAction.Connect { from, to } => {
             let n: u64 = ed.node_lanes.len()
-            if from.to_u64() >= n || to.to_u64() >= n || from == to {
-                fail EditRefused {}
-            }
-            if has_pair(ed.edges, from, to) {
+            if from.to_u64() >= n || to.to_u64() >= n || from == to || has_pair(ed.edges, from, to) {
                 fail EditRefused {}
             }
             ed.push_undo()
             ed.edges.push((from, to))
         }
         EditAction.Disconnect { from, to } => {
-            if !has_pair(ed.edges, from, to) {
-                fail EditRefused {}
-            }
+            if !has_pair(ed.edges, from, to) { fail EditRefused {} }
             ed.push_undo()
             ed.edges = remove_pair(ed.edges, from, to)
             ed.pinned_bends = remove_pair(ed.pinned_bends, from, to)
@@ -184,9 +161,7 @@ pub fn DiagramEditor.apply_edit(mut ed: DiagramEditor, act: EditAction) fails { 
             ed.pinned_bends.push((from, to))
         }
         EditAction.ClearBend { from, to } => {
-            if !has_pair(ed.pinned_bends, from, to) {
-                fail EditRefused {}
-            }
+            if !has_pair(ed.pinned_bends, from, to) { fail EditRefused {} }
             ed.push_undo()
             ed.pinned_bends = remove_pair(ed.pinned_bends, from, to)
         }
@@ -225,12 +200,9 @@ pub fn DiagramEditor.to_view(ed: DiagramEditor) -> EditorView {
 
 /// Converts the current concrete editor state into a full `DiagramSpec` for layout/routing.
 pub fn DiagramEditor.to_diagram(ed: DiagramEditor) -> DiagramSpec {
-    let lanes: Vec<LaneSpec> = []
-    for l in 0..ed.lane_count.to_u64() {
-        lanes.push(LaneSpec { id: "L${l}", title: "Lane ${l}" })
-    }
-    let nodes: Vec<NodeSpec> = []
+    let lanes: Vec<LaneSpec> = [LaneSpec { id: "L${l}", title: "Lane ${l}" } for l in 0..ed.lane_count.to_u64()]
     let n: u64 = ed.node_lanes.len()
+    let nodes: Vec<NodeSpec> = []
     for i in 0..n {
         let kind: NodeKind = if i == 0u64 {
             NodeKind.Start
@@ -239,22 +211,12 @@ pub fn DiagramEditor.to_diagram(ed: DiagramEditor) -> DiagramSpec {
         } else {
             NodeKind.Process
         }
-        nodes.push(NodeSpec {
-            id: "N${i}",
-            lane: ed.node_lanes[i].to_u64(),
-            kind,
-            label: "Step ${i}",
-        })
+        nodes.push(NodeSpec { id: "N${i}", lane: ed.node_lanes[i].to_u64(), kind, label: "Step ${i}" })
     }
-    let edges: Vec<EdgeSpec> = []
-    for i in 0..ed.edges.len() {
-        let p: (u8, u8) = ed.edges[i]
-        edges.push(EdgeSpec {
-            id: "E${i}",
-            from: p.0.to_u64(),
-            to: p.1.to_u64(),
-        })
-    }
+    let edges: Vec<EdgeSpec> = [
+        EdgeSpec { id: "E${i}", from: ed.edges[i].0.to_u64(), to: ed.edges[i].1.to_u64() }
+        for i in 0..ed.edges.len()
+    ]
     DiagramSpec { title: "Interactive Swimlane", lanes, nodes, edges }
 }
 

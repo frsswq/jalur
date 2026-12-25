@@ -1,6 +1,6 @@
 namespace jalur
 
-/// Resolved SVG color palette derived from `SvgTheme` presets and optional overrides.
+/// Resolved, XML-escaped SVG color palette derived from `SvgTheme` presets and optional overrides.
 priv struct ResolvedPalette {
     pub font: str,
     pub bg: str,
@@ -44,10 +44,57 @@ priv struct ResolvedPalette {
     pub ann_fill: str,
 }
 
+priv fn mono_palette(move font: str, fill: str, stroke: str) -> ResolvedPalette {
+    ResolvedPalette {
+        font,
+        bg: fill.clone(),
+        title_text: stroke.clone(),
+        meta_bg: fill.clone(),
+        meta_border: stroke.clone(),
+        meta_text: "#111111",
+        lane_hdr_fill: "#eeeeee",
+        lane_even_fill: fill.clone(),
+        lane_odd_fill: "#fafafa",
+        lane_stroke: "#333333",
+        lane_text: stroke.clone(),
+        edge_stroke: stroke.clone(),
+        ann_stroke: "#333333",
+        edge_label_bg: fill.clone(),
+        edge_label_text: stroke.clone(),
+        node_text: stroke.clone(),
+        start_fill: fill.clone(),
+        start_stroke: stroke.clone(),
+        end_fill: fill.clone(),
+        end_stroke: stroke.clone(),
+        process_fill: fill.clone(),
+        process_stroke: stroke.clone(),
+        decision_fill: fill.clone(),
+        decision_stroke: stroke.clone(),
+        doc_fill: fill.clone(),
+        doc_stroke: stroke.clone(),
+        data_fill: fill.clone(),
+        data_stroke: stroke.clone(),
+        sub_fill: fill.clone(),
+        sub_stroke: stroke.clone(),
+        manual_fill: fill.clone(),
+        manual_stroke: stroke.clone(),
+        db_fill: fill.clone(),
+        db_cap_fill: "#f5f5f5",
+        db_stroke: stroke.clone(),
+        conn_fill: fill.clone(),
+        conn_stroke: stroke.clone(),
+        offpage_fill: fill.clone(),
+        offpage_stroke: stroke.clone(),
+        ann_fill: fill.clone(),
+    }
+}
+
 priv fn resolve_palette(theme: SvgTheme) -> ResolvedPalette {
+    let font: str = escape_xml(theme.font_family)
     let base: ResolvedPalette = match theme.preset {
+        ThemePreset.Print => mono_palette(move font, "#ffffff", "#000000"),
         ThemePreset.Light => ResolvedPalette {
-            font: theme.font_family.clone(),
+            font,
             bg: "#f8fafc",
             title_text: "#0f172a",
             meta_bg: "#f1f5f9",
@@ -89,7 +136,7 @@ priv fn resolve_palette(theme: SvgTheme) -> ResolvedPalette {
             ann_fill: "#f8fafc",
         },
         ThemePreset.Dark => ResolvedPalette {
-            font: theme.font_family.clone(),
+            font,
             bg: "#0f172a",
             title_text: "#f8fafc",
             meta_bg: "#1e293b",
@@ -130,63 +177,23 @@ priv fn resolve_palette(theme: SvgTheme) -> ResolvedPalette {
             offpage_stroke: "#e879f9",
             ann_fill: "#1e293b",
         },
-        ThemePreset.Print => ResolvedPalette {
-            font: theme.font_family.clone(),
-            bg: "#ffffff",
-            title_text: "#000000",
-            meta_bg: "#ffffff",
-            meta_border: "#000000",
-            meta_text: "#111111",
-            lane_hdr_fill: "#eeeeee",
-            lane_even_fill: "#ffffff",
-            lane_odd_fill: "#fafafa",
-            lane_stroke: "#333333",
-            lane_text: "#000000",
-            edge_stroke: "#000000",
-            ann_stroke: "#333333",
-            edge_label_bg: "#ffffff",
-            edge_label_text: "#000000",
-            node_text: "#000000",
-            start_fill: "#ffffff",
-            start_stroke: "#000000",
-            end_fill: "#ffffff",
-            end_stroke: "#000000",
-            process_fill: "#ffffff",
-            process_stroke: "#000000",
-            decision_fill: "#ffffff",
-            decision_stroke: "#000000",
-            doc_fill: "#ffffff",
-            doc_stroke: "#000000",
-            data_fill: "#ffffff",
-            data_stroke: "#000000",
-            sub_fill: "#ffffff",
-            sub_stroke: "#000000",
-            manual_fill: "#ffffff",
-            manual_stroke: "#000000",
-            db_fill: "#ffffff",
-            db_cap_fill: "#f5f5f5",
-            db_stroke: "#000000",
-            conn_fill: "#ffffff",
-            conn_stroke: "#000000",
-            offpage_fill: "#ffffff",
-            offpage_stroke: "#000000",
-            ann_fill: "#ffffff",
-        },
     }
 
-    if theme.background is .Some(v) { base.bg = v.clone() }
+    if theme.background is .Some(v) { base.bg = escape_xml(v) }
     if theme.stroke is .Some(v) {
-        base.edge_stroke = v.clone()
-        base.process_stroke = v.clone()
+        let esc: str = escape_xml(v)
+        base.edge_stroke = esc.clone()
+        base.process_stroke = esc
     }
     if theme.text is .Some(v) {
-        base.title_text = v.clone()
-        base.node_text = v.clone()
-        base.lane_text = v.clone()
+        let esc: str = escape_xml(v)
+        base.title_text = esc.clone()
+        base.node_text = esc.clone()
+        base.lane_text = esc
     }
-    if theme.lane_header_fill is .Some(v) { base.lane_hdr_fill = v.clone() }
-    if theme.lane_even_fill is .Some(v) { base.lane_even_fill = v.clone() }
-    if theme.lane_odd_fill is .Some(v) { base.lane_odd_fill = v.clone() }
+    if theme.lane_header_fill is .Some(v) { base.lane_hdr_fill = escape_xml(v) }
+    if theme.lane_even_fill is .Some(v) { base.lane_even_fill = escape_xml(v) }
+    if theme.lane_odd_fill is .Some(v) { base.lane_odd_fill = escape_xml(v) }
     base
 }
 
@@ -210,20 +217,14 @@ pub fn escape_xml(s: str) -> str {
         } else {
             .None
         }
-        match esc {
-            .Some(rep) => {
-                if i > start {
-                    out.push(s[start..i])
-                }
-                out.push(rep)
-                start = i + 1u64
-            }
-            .None => {}
+        if esc is .Some(rep) {
+            if i > start { out.push(s[start..i]) }
+            out.push(rep)
+            start = i + 1u64
         }
     }
-    if start < n {
-        out.push(s[start..n])
-    }
+    if start == 0u64 { return s.clone() }
+    if start < n { out.push(s[start..n]) }
     out
 }
 
@@ -254,9 +255,7 @@ priv fn build_edge_path(e: RoutedEdge, crossing_style: CrossingStyle) -> str {
                 }
             }
             seg_hops.sort()
-            if !going_right {
-                seg_hops.reverse()
-            }
+            if !going_right { seg_hops.reverse() }
             for hx in seg_hops {
                 let before_x: i64 = if going_right { hx - hop_r } else { hx + hop_r }
                 let after_x: i64 = if going_right { hx + hop_r } else { hx - hop_r }
@@ -267,7 +266,6 @@ priv fn build_edge_path(e: RoutedEdge, crossing_style: CrossingStyle) -> str {
 
         out.push(" L ${c.x} ${c.y}")
     }
-
     out
 }
 
@@ -309,14 +307,10 @@ priv fn label_box_for(pos: Point, est_w: i64) -> Rect {
 
 priv fn label_box_clear(box_r: Rect, nodes: Vec<LayoutNode>, placed_boxes: Vec<Rect>) -> bool {
     for nd in nodes {
-        if box_r.overlaps_rect(nd.rect) {
-            return false
-        }
+        if box_r.overlaps_rect(nd.rect) { return false }
     }
     for pb in placed_boxes {
-        if box_r.overlaps_rect(pb) {
-            return false
-        }
+        if box_r.overlaps_rect(pb) { return false }
     }
     true
 }
@@ -331,8 +325,10 @@ priv fn choose_edge_label_pos(
     placed_boxes: Vec<Rect>,
 ) -> Point {
     let base: Point = edge_label_position(e)
+    if label_box_clear(label_box_for(base, est_w), nodes, placed_boxes) {
+        return base
+    }
     let candidates: Vec<Point> = [
-        base,
         Point { x: base.x, y: base.y + 20i64 },
         Point { x: base.x, y: base.y - 18i64 },
         Point { x: base.x + 24i64, y: base.y },
@@ -377,19 +373,14 @@ priv fn choose_edge_label_pos(
             return cand
         }
     }
-    // Wide fallback ring around `base` for very dense clusters with long labels.
     let offsets: Vec<i64> = [36i64, -36i64, 54i64, -54i64, 72i64, -72i64]
     for dy in offsets {
         let p: Point = Point { x: base.x, y: base.y + dy }
-        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) {
-            return p
-        }
+        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) { return p }
     }
     for dx in offsets {
         let p: Point = Point { x: base.x + dx, y: base.y }
-        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) {
-            return p
-        }
+        if label_box_clear(label_box_for(p, est_w), nodes, placed_boxes) { return p }
     }
     base
 }
@@ -420,20 +411,20 @@ priv fn render_wrapped_text(
     font_size: i64,
     font_weight: str,
     fill: str,
-    font: str,
+    escaped_font: str,
     mut out: str,
 ) {
     let lines: Vec<str> = wrap_label_lines(label, max_cols)
     if lines.len() <= 1u64 {
         let single: str = if lines.is_empty() { "" } else { escape_xml(lines[0]) }
-        out.push("    <text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escape_xml(font)}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">${single}</text>\n")
+        out.push("    <text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escaped_font}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">${single}</text>\n")
         return
     }
     let line_h: i64 = font_size + 4i64
     let shown: u64 = if lines.len() > 6u64 { 6u64 } else { lines.len() }
     let total_h: i64 = (shown - 1u64).to_i64() * line_h
     let first_y: i64 = cy - total_h / 2i64
-    out.push("    <text x=\"${cx}\" y=\"${first_y}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escape_xml(font)}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">\n")
+    out.push("    <text x=\"${cx}\" y=\"${first_y}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"${escaped_font}\" font-size=\"${font_size}\" font-weight=\"${font_weight}\" fill=\"${fill}\">\n")
     for idx in 0..shown {
         let y: i64 = first_y + idx.to_i64() * line_h
         let line_txt: str = if idx + 1u64 == shown && lines.len() > shown {
@@ -461,7 +452,7 @@ priv fn render_metadata_strip(meta: DocumentMetadata, width: i64, pal: ResolvedP
     let box_w: i64 = if width > 56i64 { width - 56i64 } else { width }
     out.push("  <g data-qms-metadata=\"true\">\n")
     out.push("    <rect x=\"28\" y=\"46\" width=\"${box_w}\" height=\"24\" rx=\"3\" fill=\"${pal.meta_bg}\" stroke=\"${pal.meta_border}\" stroke-width=\"1\"/>\n")
-    out.push("    <text x=\"38\" y=\"58\" dominant-baseline=\"central\" font-family=\"${escape_xml(pal.font)}\" font-size=\"11\" font-weight=\"500\" fill=\"${pal.meta_text}\">${escape_xml(summary)}</text>\n")
+    out.push("    <text x=\"38\" y=\"58\" dominant-baseline=\"central\" font-family=\"${pal.font}\" font-size=\"11\" font-weight=\"500\" fill=\"${pal.meta_text}\">${escape_xml(summary)}</text>\n")
     out.push("  </g>\n")
 }
 
@@ -479,39 +470,32 @@ priv fn render_node_svg(nd: LayoutNode, pal: ResolvedPalette, mut out: str) {
 
     match nd.kind {
         NodeKind.Start => {
-            // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"${pal.start_fill}\" stroke=\"${pal.start_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.End => {
-            // ISO 5807 clause 9.4.2: Terminator (stadium pill).
             let rx: i64 = r.h / 2i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" rx=\"${rx}\" fill=\"${pal.end_fill}\" stroke=\"${pal.end_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.Process => {
-            // ISO 5807 clause 9.2.1: Process (sharp 90-degree rectangle).
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.process_fill}\" stroke=\"${pal.process_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Decision => {
-            // ISO 5807 clause 9.2.6: Decision (diamond).
             out.push("    <polygon points=\"${cx},${r.y} ${x_r},${cy} ${cx},${y_b} ${r.x},${cy}\" fill=\"${pal.decision_fill}\" stroke=\"${pal.decision_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Document => {
-            // ISO 5807 clause 9.1.4: Document (wavy-bottom rectangle).
             let y_wave: i64 = y_b - 8i64
             let q3: i64 = r.x + (r.w * 3i64) / 4i64
             let y_lo: i64 = y_b - 14i64
             out.push("    <path d=\"M ${r.x} ${r.y} H ${x_r} V ${y_wave} Q ${q3} ${y_lo} ${cx} ${y_wave} T ${r.x} ${y_wave} Z\" fill=\"${pal.doc_fill}\" stroke=\"${pal.doc_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Data => {
-            // ISO 5807 clause 9.1.1: Data / Input-Output (parallelogram).
             let skew: i64 = 12i64
             let tl_x: i64 = r.x + skew
             let br_x: i64 = x_r - skew
             out.push("    <polygon points=\"${tl_x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${r.x},${y_b}\" fill=\"${pal.data_fill}\" stroke=\"${pal.data_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Subprocess => {
-            // ISO 5807 clause 9.2.2: Predefined Process (double vertical side bars).
             let bar_l: i64 = r.x + 12i64
             let bar_r: i64 = x_r - 12i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.sub_fill}\" stroke=\"${pal.sub_stroke}\" stroke-width=\"1.75\"/>\n")
@@ -519,14 +503,12 @@ priv fn render_node_svg(nd: LayoutNode, pal: ResolvedPalette, mut out: str) {
             out.push("    <line x1=\"${bar_r}\" y1=\"${r.y}\" x2=\"${bar_r}\" y2=\"${y_b}\" stroke=\"${pal.sub_stroke}\" stroke-width=\"1.5\"/>\n")
         }
         NodeKind.ManualOperation => {
-            // ISO 5807 clause 9.2.3: Manual Operation (inverted trapezoid).
             let inset: i64 = 12i64
             let bl_x: i64 = r.x + inset
             let br_x: i64 = x_r - inset
             out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${br_x},${y_b} ${bl_x},${y_b}\" fill=\"${pal.manual_fill}\" stroke=\"${pal.manual_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Database => {
-            // ISO 5807 clause 9.1.7: Stored Data / Direct-Access Storage (cylinder).
             let rx: i64 = r.w / 2i64
             let ry: i64 = 8i64
             let top_y: i64 = r.y + ry
@@ -535,17 +517,14 @@ priv fn render_node_svg(nd: LayoutNode, pal: ResolvedPalette, mut out: str) {
             out.push("    <ellipse cx=\"${cx}\" cy=\"${top_y}\" rx=\"${rx}\" ry=\"${ry}\" fill=\"${pal.db_cap_fill}\" stroke=\"${pal.db_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Connector => {
-            // ISO 5807 clause 9.4.1: On-page Connector (circle).
             let rad: i64 = min_i64(r.w, r.h) / 2i64
             out.push("    <circle cx=\"${cx}\" cy=\"${cy}\" r=\"${rad}\" fill=\"${pal.conn_fill}\" stroke=\"${pal.conn_stroke}\" stroke-width=\"2\"/>\n")
         }
         NodeKind.OffPageConnector => {
-            // Off-page continuation connector (home-plate pentagon).
             let shoulder_y: i64 = r.y + (r.h * 3i64) / 5i64
             out.push("    <polygon points=\"${r.x},${r.y} ${x_r},${r.y} ${x_r},${shoulder_y} ${cx},${y_b} ${r.x},${shoulder_y}\" fill=\"${pal.offpage_fill}\" stroke=\"${pal.offpage_stroke}\" stroke-width=\"1.75\"/>\n")
         }
         NodeKind.Annotation => {
-            // ISO 5807 clause 9.3.2: Annotation (open bracket).
             let cap_x: i64 = r.x + 14i64
             out.push("    <rect x=\"${r.x}\" y=\"${r.y}\" width=\"${r.w}\" height=\"${r.h}\" fill=\"${pal.ann_fill}\" fill-opacity=\"0.85\" stroke=\"none\"/>\n")
             out.push("    <path d=\"M ${cap_x} ${r.y} H ${r.x} V ${y_b} H ${cap_x}\" fill=\"none\" stroke=\"${pal.ann_stroke}\" stroke-width=\"1.75\"/>\n")
@@ -561,7 +540,6 @@ priv fn render_node_svg(nd: LayoutNode, pal: ResolvedPalette, mut out: str) {
 pub fn render_svg(layout: LayoutResult) -> str {
     let pal: ResolvedPalette = resolve_palette(layout.theme)
     let title: str = escape_xml(layout.title)
-    let font: str = escape_xml(pal.font)
     let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"${title}\" width=\"${layout.width}\" height=\"${layout.height}\" viewBox=\"0 0 ${layout.width} ${layout.height}\">\n"
     out.push("  <title>${title}</title>\n")
     out.push("  <desc>ISO 5807:1985 swimlane flowchart with ${layout.lanes.len()} lanes, ${layout.nodes.len()} nodes, and ${layout.edges.len()} connectors.</desc>\n")
@@ -571,31 +549,24 @@ pub fn render_svg(layout: LayoutResult) -> str {
     out.push("    </marker>\n")
     out.push("  </defs>\n")
     out.push("  <rect x=\"0\" y=\"0\" width=\"${layout.width}\" height=\"${layout.height}\" fill=\"${pal.bg}\"/>\n")
-    out.push("  <text x=\"28\" y=\"34\" font-family=\"${font}\" font-size=\"18\" font-weight=\"700\" fill=\"${pal.title_text}\">${title}</text>\n")
+    out.push("  <text x=\"28\" y=\"34\" font-family=\"${pal.font}\" font-size=\"18\" font-weight=\"700\" fill=\"${pal.title_text}\">${title}</text>\n")
 
     if layout.metadata is .Some(meta) && meta.has_content() {
         render_metadata_strip(meta, layout.width, pal, mut out)
     }
 
     for l in layout.lanes {
-        let is_even: bool = l.index % 2u64 == 0u64
         let hdr: Rect = l.header
         let cnt: Rect = l.content
-        let hcx: i64 = hdr.x + hdr.w / 2i64
-        let hcy: i64 = hdr.y + hdr.h / 2i64
+        let fill: str = if l.index % 2u64 == 0u64 { pal.lane_even_fill } else { pal.lane_odd_fill }
         out.push("  <g data-lane-id=\"${escape_xml(l.id)}\">\n")
         out.push("    <rect x=\"${hdr.x}\" y=\"${hdr.y}\" width=\"${hdr.w}\" height=\"${hdr.h}\" fill=\"${pal.lane_hdr_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
-        if is_even {
-            out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${pal.lane_even_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
-        } else {
-            out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${pal.lane_odd_fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
-        }
-        render_wrapped_text(l.title, 16u64, hcx, hcy, 13i64, "600", pal.lane_text, pal.font, mut out)
+        out.push("    <rect x=\"${cnt.x}\" y=\"${cnt.y}\" width=\"${cnt.w}\" height=\"${cnt.h}\" fill=\"${fill}\" stroke=\"${pal.lane_stroke}\" stroke-width=\"1.25\"/>\n")
+        render_wrapped_text(l.title, 16u64, hdr.x + hdr.w / 2i64, hdr.y + hdr.h / 2i64, 13i64, "600", pal.lane_text, pal.font, mut out)
         out.push("  </g>\n")
     }
 
     let placed_label_boxes: Vec<Rect> = []
-
     for e in layout.edges {
         let d: str = build_edge_path(e, layout.crossing_style)
         out.push("  <g data-edge-id=\"${escape_xml(e.id)}\">\n")
@@ -614,7 +585,7 @@ pub fn render_svg(layout: LayoutResult) -> str {
             let box_r: Rect = label_box_for(pos, est_w)
             placed_label_boxes.push(box_r)
             out.push("    <rect x=\"${box_r.x}\" y=\"${box_r.y}\" width=\"${box_r.w}\" height=\"${box_r.h}\" rx=\"3\" fill=\"${pal.edge_label_bg}\" fill-opacity=\"0.92\"/>\n")
-            out.push("    <text x=\"${pos.x}\" y=\"${pos.y}\" text-anchor=\"middle\" font-family=\"${font}\" font-size=\"11\" font-weight=\"600\" fill=\"${pal.edge_label_text}\">${esc_lbl}</text>\n")
+            out.push("    <text x=\"${pos.x}\" y=\"${pos.y}\" text-anchor=\"middle\" font-family=\"${pal.font}\" font-size=\"11\" font-weight=\"600\" fill=\"${pal.edge_label_text}\">${esc_lbl}</text>\n")
         }
         out.push("  </g>\n")
     }

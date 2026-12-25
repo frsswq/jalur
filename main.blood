@@ -53,32 +53,13 @@ priv fn parse_theme_preset(name: str) -> Option<ThemePreset> {
 
 priv fn apply_theme_override(move spec: DiagramSpec, preset_opt: Option<ThemePreset>) -> DiagramSpec {
     let .Some(preset) = preset_opt else { return spec }
-    let base_theme: SvgTheme = match spec.theme {
+    let base: SvgTheme = match spec.theme {
         .Some(t) => t,
         .None => SvgTheme {},
     }
-    let next_theme: SvgTheme = SvgTheme {
-        preset,
-        font_family: base_theme.font_family,
-        background: base_theme.background,
-        stroke: base_theme.stroke,
-        text: base_theme.text,
-        lane_header_fill: base_theme.lane_header_fill,
-        lane_even_fill: base_theme.lane_even_fill,
-        lane_odd_fill: base_theme.lane_odd_fill,
-    }
-    DiagramSpec {
-        schema_version: spec.schema_version,
-        title: spec.title,
-        direction: spec.direction,
-        crossing_style: spec.crossing_style,
-        config: spec.config,
-        theme: .Some(next_theme),
-        metadata: spec.metadata,
-        lanes: spec.lanes,
-        nodes: spec.nodes,
-        edges: spec.edges,
-    }
+    base.preset = preset
+    spec.theme = .Some(base)
+    spec
 }
 
 /// Builds a diagram via the verified `DiagramEditor` state machine (including snapshot and undo)
@@ -92,8 +73,7 @@ priv fn run_editor_demo_diagram() -> DiagramSpec fails { EditRefused } {
     ed.apply_edit(EditAction.MoveNode { node: 1u8, to_lane: 0u8 })?
     ed.restore_full(move saved)
     let v: EditorView = ed.to_view()
-    let lane0: u8 = view_node_lane(v, 0u8)
-    let _packed: u32 = set_node_lane(v.node_lanes, 0u8, lane0)
+    let _packed: u32 = set_node_lane(v.node_lanes, 0u8, view_node_lane(v, 0u8))
     let _bit: u16 = edge_bit(0u8, 1u8)
     ed.to_diagram()
 }
@@ -108,7 +88,6 @@ pub struct CliOutcome {
     pub write_file: Option<(str, str)> = .None,
 }
 
-/// Parsed CLI options and positional arguments after the subcommand name.
 priv struct ParsedCliFlags {
     pub positional: Vec<str>,
     pub json_output: bool,
@@ -129,18 +108,14 @@ priv fn parse_cli_flags(args: Vec<str>) -> ParsedCliFlags {
         } else if arg == "--theme" {
             if i + 1u64 >= args.len() {
                 return ParsedCliFlags {
-                    positional,
-                    json_output,
-                    theme,
+                    positional, json_output, theme,
                     error: .Some("jalur: --theme requires a value (light|dark|print)"),
                 }
             }
             let val: str = args[i + 1u64].clone()
             let .Some(preset) = parse_theme_preset(val) else {
                 return ParsedCliFlags {
-                    positional,
-                    json_output,
-                    theme,
+                    positional, json_output, theme,
                     error: .Some("jalur: unknown theme '${val}' (expected light, dark, or print)"),
                 }
             }
@@ -162,6 +137,24 @@ priv fn format_limit_errors(issues: Vec<ValidationIssue>) -> str {
     out
 }
 
+priv fn svg_outcome(move svg: str, move out_path: Option<str>) -> CliOutcome {
+    match out_path {
+        .Some(p) => CliOutcome { exit_code: 0u8, stdout: "wrote ${p}\n", stderr: "", write_file: .Some((p, svg)) },
+        .None => CliOutcome { exit_code: 0u8, stdout: svg, stderr: "" },
+    }
+}
+
+priv fn input_error_outcome(cmd: str, json_output: bool, code: str, msg: str, stderr_msg: str) -> CliOutcome {
+    if cmd == "check" && json_output {
+        let rep: ValidationReport = ValidationReport {
+            valid: false,
+            issues: [ValidationIssue { code: code.clone(), severity: Severity.Error, message: msg.clone() }],
+        }
+        return CliOutcome { exit_code: 1u8, stdout: "${std.json.encode<ValidationReport>(rep)}\n", stderr: "" }
+    }
+    CliOutcome { exit_code: 1u8, stdout: "", stderr: stderr_msg.clone() }
+}
+
 /// Pure CLI command dispatcher decoupled from OS filesystem and stdio side effects.
 pub fn dispatch_command(args: Vec<str>, input_json: Option<str>) -> CliOutcome {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -177,46 +170,20 @@ pub fn dispatch_command(args: Vec<str>, input_json: Option<str>) -> CliOutcome {
         return CliOutcome { exit_code: 2u8, stdout: "", stderr: err_msg }
     }
 
+    let opt_out: Option<str> = if !flags.positional.is_empty() { .Some(flags.positional[0].clone()) } else { .None }
     if cmd == "demo" {
         let spec: DiagramSpec = apply_theme_override(move demo_sop_diagram(), flags.theme)
-        let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
-        let svg: str = render_svg(layout)
-        if !flags.positional.is_empty() {
-            let out_path: str = flags.positional[0].clone()
-            return CliOutcome {
-                exit_code: 0u8,
-                stdout: "wrote ${out_path}\n",
-                stderr: "",
-                write_file: .Some((out_path, svg)),
-            }
-        }
-        return CliOutcome { exit_code: 0u8, stdout: svg, stderr: "" }
+        return svg_outcome(move render_svg(layout_diagram(spec, LayoutConfig {})), move opt_out)
     }
-
     if cmd == "edit-demo" {
         let spec: DiagramSpec = run_editor_demo_diagram() catch {
-            EditRefused { .. } => {
-                return CliOutcome { exit_code: 1u8, stdout: "", stderr: "jalur: editor demo rejected edit" }
-            }
+            EditRefused { .. } => return CliOutcome { exit_code: 1u8, stdout: "", stderr: "jalur: editor demo rejected edit" }
         }
-        let layout: LayoutResult = layout_diagram(spec, LayoutConfig {})
-        let svg: str = render_svg(layout)
-        if !flags.positional.is_empty() {
-            let out_path: str = flags.positional[0].clone()
-            return CliOutcome {
-                exit_code: 0u8,
-                stdout: "wrote ${out_path}\n",
-                stderr: "",
-                write_file: .Some((out_path, svg)),
-            }
-        }
-        return CliOutcome { exit_code: 0u8, stdout: svg, stderr: "" }
+        return svg_outcome(move render_svg(layout_diagram(spec, LayoutConfig {})), move opt_out)
     }
-
     if cmd != "render" && cmd != "layout" && cmd != "check" {
         return CliOutcome { exit_code: 2u8, stdout: "", stderr: "jalur: unknown command '${cmd}'" }
     }
-
     if flags.positional.is_empty() {
         return CliOutcome { exit_code: 2u8, stdout: "", stderr: "jalur: missing input JSON path" }
     }
@@ -228,36 +195,14 @@ pub fn dispatch_command(args: Vec<str>, input_json: Option<str>) -> CliOutcome {
 
     let limits: ResourceLimits = ResourceLimits {}
     if raw.len() > limits.max_input_bytes {
-        let issue: ValidationIssue = ValidationIssue {
-            code: "limit_input_bytes",
-            severity: Severity.Error,
-            message: "input size ${raw.len()} bytes exceeds limit ${limits.max_input_bytes}",
-        }
-        if cmd == "check" && flags.json_output {
-            let rep: ValidationReport = ValidationReport { valid: false, issues: [issue] }
-            return CliOutcome { exit_code: 1u8, stdout: "${std.json.encode<ValidationReport>(rep)}\n", stderr: "" }
-        }
-        return CliOutcome { exit_code: 1u8, stdout: "", stderr: "jalur: [limit_input_bytes] ${issue.message}" }
+        let msg: str = "input size ${raw.len()} bytes exceeds limit ${limits.max_input_bytes}"
+        return input_error_outcome(cmd, flags.json_output, "limit_input_bytes", msg, "jalur: [limit_input_bytes] ${msg}")
     }
 
     let decoded_spec: DiagramSpec = std.json.decode<DiagramSpec>(raw) catch {
         std.json.Bad { .. } => {
-            if cmd == "check" && flags.json_output {
-                let rep: ValidationReport = ValidationReport {
-                    valid: false,
-                    issues: [ValidationIssue {
-                        code: "invalid_json",
-                        severity: Severity.Error,
-                        message: "invalid DiagramSpec JSON in '${path}'",
-                    }],
-                }
-                return CliOutcome { exit_code: 1u8, stdout: "${std.json.encode<ValidationReport>(rep)}\n", stderr: "" }
-            }
-            return CliOutcome {
-                exit_code: 1u8,
-                stdout: "",
-                stderr: "jalur: invalid DiagramSpec JSON in '${path}'",
-            }
+            let msg: str = "invalid DiagramSpec JSON in '${path}'"
+            return input_error_outcome(cmd, flags.json_output, "invalid_json", msg, "jalur: ${msg}")
         }
     }
 
@@ -267,51 +212,18 @@ pub fn dispatch_command(args: Vec<str>, input_json: Option<str>) -> CliOutcome {
         .None => LayoutConfig {},
     }
 
-    if cmd == "render" {
-        let limit_issues: Vec<ValidationIssue> = validate_resource_limits(spec, limits)
-        if !limit_issues.is_empty() {
-            return CliOutcome { exit_code: 1u8, stdout: "", stderr: format_limit_errors(limit_issues) }
-        }
-        let layout: LayoutResult = layout_diagram(spec, cfg)
-        let svg: str = render_svg(layout)
-        if flags.positional.len() >= 2u64 {
-            let out_path: str = flags.positional[1].clone()
-            return CliOutcome {
-                exit_code: 0u8,
-                stdout: "wrote ${out_path}\n",
-                stderr: "",
-                write_file: .Some((out_path, svg)),
-            }
-        }
-        return CliOutcome { exit_code: 0u8, stdout: svg, stderr: "" }
-    }
-
-    if cmd == "layout" {
-        let limit_issues: Vec<ValidationIssue> = validate_resource_limits(spec, limits)
-        if !limit_issues.is_empty() {
-            return CliOutcome { exit_code: 1u8, stdout: "", stderr: format_limit_errors(limit_issues) }
-        }
-        let layout: LayoutResult = layout_diagram(spec, cfg)
-        let encoded: str = std.json.encode<LayoutResult>(layout)
-        return CliOutcome { exit_code: 0u8, stdout: "${encoded}\n", stderr: "" }
-    }
-
     if cmd == "check" {
         let report: ValidationReport = check_diagram(spec, cfg)
         if flags.json_output {
-            let encoded: str = std.json.encode<ValidationReport>(report)
             return CliOutcome {
                 exit_code: if report.valid { 0u8 } else { 1u8 },
-                stdout: "${encoded}\n",
+                stdout: "${std.json.encode<ValidationReport>(report)}\n",
                 stderr: "",
             }
         }
         let out_str: str = ""
         for iss in report.issues {
-            let sev: str = match iss.severity {
-                Severity.Error => "error",
-                Severity.Warning => "warn",
-            }
+            let sev: str = if iss.severity == Severity.Error { "error" } else { "warn" }
             out_str.push("[${sev}] ${iss.code}: ${iss.message}\n")
         }
         if !report.valid {
@@ -321,7 +233,16 @@ pub fn dispatch_command(args: Vec<str>, input_json: Option<str>) -> CliOutcome {
         return CliOutcome { exit_code: 0u8, stdout: out_str, stderr: "" }
     }
 
-    CliOutcome { exit_code: 2u8, stdout: "", stderr: "jalur: unknown command '${cmd}'" }
+    let limit_issues: Vec<ValidationIssue> = validate_resource_limits(spec, limits)
+    if !limit_issues.is_empty() {
+        return CliOutcome { exit_code: 1u8, stdout: "", stderr: format_limit_errors(limit_issues) }
+    }
+    let layout: LayoutResult = layout_diagram(spec, cfg)
+    if cmd == "render" {
+        let render_out: Option<str> = if flags.positional.len() >= 2u64 { .Some(flags.positional[1].clone()) } else { .None }
+        return svg_outcome(move render_svg(layout), move render_out)
+    }
+    CliOutcome { exit_code: 0u8, stdout: "${std.json.encode<LayoutResult>(layout)}\n", stderr: "" }
 }
 
 priv fn read_stdin_text() -> Option<str> needs { std.sys.Stdio } {
@@ -329,9 +250,7 @@ priv fn read_stdin_text() -> Option<str> needs { std.sys.Stdio } {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         while std.sys.Stdio.read_in(mut buf)? > 0u64 {
-            if buf.len() > limits.max_input_bytes {
-                break
-            }
+            if buf.len() > limits.max_input_bytes { break }
         }
         .Some(buf.to_str()?)
     } catch {
@@ -365,11 +284,8 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
     }
 
     let res: CliOutcome = dispatch_command(args, input_json)
-    match res.write_file {
-        .Some(pair) => {
-            std.sys.write_text(pair.0, pair.1)?
-        }
-        .None => {}
+    if res.write_file is .Some(pair) {
+        std.sys.write_text(pair.0, pair.1)?
     }
     if !res.stdout.is_empty() {
         std.sys.Stdio.write_out(res.stdout)?
@@ -382,6 +298,5 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
 
 /// Native CLI entrypoint.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-    let args: Vec<str> = std.os.args()
-    run_cli(args)?
+    run_cli(std.os.args())?
 }
