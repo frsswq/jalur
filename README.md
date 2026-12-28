@@ -52,32 +52,46 @@ See [examples/iso5807-full.json](examples/iso5807-full.json) for a complete 12-s
 
 ## Quick start
 
-Install Rust (`stable` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`), then run:
+On Linux, use Bazel 8.5.0 or Bazelisk to build the CLI and shared library.
+The first build downloads Rust and the dependencies from the Cargo lockfile.
+Run these commands from the repository root.
 
 ```sh
-./scripts/guardrails.sh
+bazel build //:jalur //:jalur_cdylib
+./bazel-bin/jalur --version
+./bazel-bin/jalur demo sop.svg
+./bazel-bin/jalur check examples/expense-sop.json
+./bazel-bin/jalur check --json examples/iso5807-full.json
+./bazel-bin/jalur render examples/iso5807-full.json out.svg --theme print
+cat examples/expense-sop.json | ./bazel-bin/jalur layout -
 ```
 
-Build and run the CLI, shared library, and WebAssembly module:
+Build WebAssembly and verify the JS/TS SDK with Bun.
 
 ```sh
-# Build and run the CLI
-cargo build --release -p jalur-cli
-./target/release/jalur --version
-./target/release/jalur demo sop.svg
-./target/release/jalur check examples/expense-sop.json
-./target/release/jalur check --json examples/iso5807-full.json
-./target/release/jalur render examples/iso5807-full.json out.svg --theme print
-cat examples/expense-sop.json | ./target/release/jalur layout -
-
-# Build C-ABI shared library
-cargo build --release -p jalur-cdylib
-
-# Build WebAssembly module and verify the JS/TS SDK
-cargo build --release -p jalur-cdylib --target wasm32-unknown-unknown
-cp target/wasm32-unknown-unknown/release/jalur.wasm ./jalur.wasm
-bun sdk/js/test.mjs
+bazel build --config=wasm //:jalur_cdylib
+JALUR_WASM_PATH="$PWD/bazel-bin/jalur.wasm" bun sdk/js/test.mjs
 ```
+
+Build and run the Rust verification binaries with Bazel.
+
+```sh
+bazel build //:verify_core //:verify_cli
+./bazel-bin/verify_core
+./bazel-bin/verify_cli
+```
+
+The `bazel-bin` link points to the last build configuration.
+Build the native targets again to switch back.
+Keep the core version in `BUILD.bazel` in sync with `Cargo.toml`.
+
+Jalur and Simpul share the local action cache at `~/.cache/bazel/rust-actions`.
+Bazel removes old entries when the cache exceeds 2 GiB and the server is idle.
+This limit excludes workspace outputs, toolchains, and downloaded sources.
+Use `bazel clean` to remove build outputs for this workspace.
+
+For `./scripts/guardrails.sh`, install stable Rust with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`.
+The script still uses Cargo.
 
 ## C-ABI, WebAssembly, Schemas & JS/TS SDK
 

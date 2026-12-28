@@ -1,0 +1,78 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_library")
+
+rust_library(
+    name = "jalur_core",
+    srcs = glob(["crates/jalur-core/src/**/*.rs"]),
+    crate_root = "crates/jalur-core/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    version = "0.1.0",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:thiserror",
+    ],
+)
+
+rust_library(
+    name = "jalur_cli",
+    srcs = glob(["apps/cli/src/**/*.rs"], exclude = ["apps/cli/src/main.rs"]),
+    crate_root = "apps/cli/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":jalur_core",
+        "@crates//:serde_json",
+        "@crates//:thiserror",
+    ],
+)
+
+rust_binary(
+    name = "jalur",
+    srcs = ["apps/cli/src/main.rs"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [":jalur_cli"],
+)
+
+rust_shared_library(
+    name = "jalur_cdylib",
+    srcs = glob(["ffi/jalur-cdylib/src/**/*.rs"]),
+    crate_name = "jalur",
+    crate_root = "ffi/jalur-cdylib/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Dunsafe_code"],
+    deps = [":jalur_core"],
+)
+
+rust_binary(
+    name = "verify_core",
+    srcs = glob(["crates/jalur-core/examples/verify_core/**/*.rs"]),
+    crate_root = "crates/jalur-core/examples/verify_core/main.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":jalur_core",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "verify_cli",
+    srcs = ["apps/cli/examples/verify_cli.rs"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":jalur_cli",
+        ":jalur_core",
+        "@crates//:serde_json",
+    ],
+)
+
+platform(
+    name = "wasm32",
+    constraint_values = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:none",
+    ],
+)

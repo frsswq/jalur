@@ -16,3 +16,5 @@ bench/node_modules/
 bench/results.json
 bench/.cache/
 bench/corpus-results.json
+
+/bazel-*
