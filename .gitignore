@@ -1,4 +1,4 @@
-.blood/
+/target/
 *.exe
 *.dll
 *.so
@@ -11,7 +11,6 @@
 *.o
 *.obj
 /jalur
-/jalur.h
 /demo.svg
 bench/node_modules/
 bench/results.json

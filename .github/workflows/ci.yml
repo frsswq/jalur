@@ -5,48 +5,40 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  BLOOD_VERSION: "0.0.23"
-
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install Clang, LLD, and pinned Blood toolchain
+      - name: Run guardrails, formal checks, and verification suites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld
-          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
-          sh install.sh --version "${BLOOD_VERSION}"
-          rm -f install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          chmod +x scripts/guardrails.sh
+          ./scripts/guardrails.sh
 
-      - name: Check and lint
+      - name: Build release CLI, C-ABI shared library, and WebAssembly module
         run: |
-          blood --version
-          blood pkg fetch
-          blood check --all-errors
-          blood lint *.blood
-
-      - name: Run verification suite (VM + Native)
-        run: |
-          blood test --engine vm --skip-tag native
-          blood test
-
-      - name: Build native CLI, C-ABI shared library, and WebAssembly module
-        run: |
-          blood build jalur.main --release -o ./jalur
+          cargo build --release -p jalur-cli -p jalur-cdylib
+          cargo build --release -p jalur-cdylib --target wasm32-unknown-unknown
+          cp target/release/jalur ./jalur
+          cp target/release/libjalur.so ./libjalur.so
+          cp target/wasm32-unknown-unknown/release/jalur.wasm ./jalur.wasm
           ./jalur --version
           ./jalur demo ./demo.svg
           ./jalur check examples/expense-sop.json
           ./jalur check --json examples/iso5807-full.json
           ./jalur render examples/iso5807-full.json ./iso5807-full.svg --theme print
           cat examples/expense-sop.json | ./jalur check -
-          blood build jalur --release --emit cdylib --emit-header jalur.h -o libjalur.so
-          blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o jalur.wasm
           bun sdk/js/test.mjs
           ls -lh ./jalur ./libjalur.so ./jalur.h ./jalur.wasm ./demo.svg

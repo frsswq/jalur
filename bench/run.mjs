@@ -291,9 +291,9 @@ async function loadJalurWasm() {
   const instance = await WebAssembly.instantiate(mod, importObj);
   const e = instance.exports;
   if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
-  if (!e.memory || typeof e.blood_alloc !== "function") {
+  if (!e.memory || typeof e.jalur_alloc !== "function" || typeof e.jalur_free !== "function") {
     throw new Error(
-      `jalur.wasm missing memory/blood_alloc; exports: ${Object.keys(e).join(", ")}`,
+      `jalur.wasm missing memory/jalur_alloc; exports: ${Object.keys(e).join(", ")}`,
     );
   }
 
@@ -302,26 +302,26 @@ async function loadJalurWasm() {
 
   function callJson(fn, jsonStr) {
     const input = encoder.encode(jsonStr);
-    const inPtr = e.blood_alloc(input.length, 16) >>> 0;
+    const inPtr = e.jalur_alloc(input.length, 16) >>> 0;
     new Uint8Array(e.memory.buffer, inPtr, input.length).set(input);
 
     let outCap = Math.max(4096, input.length * 16);
-    let outPtr = e.blood_alloc(outCap, 16) >>> 0;
+    let outPtr = e.jalur_alloc(outCap, 16) >>> 0;
     let res = fn(inPtr, input.length, outPtr, outCap);
     if (res < -1) {
-      e.blood_free(outPtr, outCap);
+      e.jalur_free(outPtr, outCap, 16);
       outCap = -res;
-      outPtr = e.blood_alloc(outCap, 16) >>> 0;
+      outPtr = e.jalur_alloc(outCap, 16) >>> 0;
       res = fn(inPtr, input.length, outPtr, outCap);
     }
     if (res < 0) {
-      e.blood_free(inPtr, input.length);
-      e.blood_free(outPtr, outCap);
+      e.jalur_free(inPtr, input.length, 16);
+      e.jalur_free(outPtr, outCap, 16);
       throw new Error(`jalur wasm returned error ${res}`);
     }
     const outStr = decoder.decode(new Uint8Array(e.memory.buffer, outPtr, res));
-    e.blood_free(inPtr, input.length);
-    e.blood_free(outPtr, outCap);
+    e.jalur_free(inPtr, input.length, 16);
+    e.jalur_free(outPtr, outCap, 16);
     return JSON.parse(outStr);
   }
 
@@ -596,8 +596,8 @@ async function main() {
   console.log("# jalur Router & Layout Benchmark\n");
   console.log(`- Runtime: ${runtime}`);
   console.log(`- Platform: ${process.platform} ${process.arch}`);
-  console.log(`- jalur.wasm: ${jalurWasm ? `loaded (ABI v${jalurWasm.abiVersion})` : "not built (needs Clang 16+ / wasm-ld)"}`);
-  console.log(`- jalur native CLI: ${jalurNative ? "loaded" : "not built (needs Clang 16+ / lld)"}`);
+  console.log(`- jalur.wasm: ${jalurWasm ? `loaded (ABI v${jalurWasm.abiVersion})` : "not built (run cargo build -p jalur-cdylib --release --target wasm32-unknown-unknown)"}`);
+  console.log(`- jalur native CLI: ${jalurNative ? "loaded" : "not built (run cargo build -p jalur-cli --release)"}`);
   console.log(`- graphviz dot: ${dotAvailable ? "available" : "not installed"}\n`);
 
   console.log("## Artifact & Bundle Sizes\n");

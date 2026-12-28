@@ -3,31 +3,29 @@ name: Benchmark
 on:
   workflow_dispatch:
 
-env:
-  BLOOD_VERSION: "0.0.23"
-
 jobs:
   benchmark:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install Clang, LLD, Graphviz, and pinned Blood toolchain
+      - name: Install Graphviz
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld graphviz
-          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
-          sh install.sh --version "${BLOOD_VERSION}"
-          rm -f install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y graphviz
 
       - name: Build jalur native CLI and WebAssembly release artifacts
         run: |
-          blood pkg fetch
-          blood build jalur.main --release -o ./jalur
-          blood build jalur --target wasm32-unknown-unknown --emit cdylib --release -o ./jalur.wasm
+          cargo build --release -p jalur-cli
+          cargo build --release -p jalur-cdylib --target wasm32-unknown-unknown
+          cp target/release/jalur ./jalur
+          cp target/wasm32-unknown-unknown/release/jalur.wasm ./jalur.wasm
           ls -lh ./jalur ./jalur.wasm
 
       - name: Run head-to-head router benchmark

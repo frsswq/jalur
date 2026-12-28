@@ -61,7 +61,7 @@ export async function loadJalur(source) {
   if (typeof e.__wasm_call_ctors === "function") {
     e.__wasm_call_ctors();
   }
-  if (!e.memory || typeof e.blood_alloc !== "function" || typeof e.blood_free !== "function") {
+  if (!e.memory || typeof e.jalur_alloc !== "function" || typeof e.jalur_free !== "function") {
     throw new JalurError("Invalid jalur.wasm: missing memory or allocator exports", "invalid_wasm_exports");
   }
 
@@ -74,17 +74,19 @@ export async function loadJalur(source) {
   }
 
   function invokeBuffer(fn, inputBytes) {
-    const inPtr = e.blood_alloc(inputBytes.length, 16) >>> 0;
-    new Uint8Array(e.memory.buffer, inPtr, inputBytes.length).set(inputBytes);
+    const inPtr = inputBytes.length > 0 ? e.jalur_alloc(inputBytes.length, 16) >>> 0 : 0;
+    if (inputBytes.length > 0) {
+      new Uint8Array(e.memory.buffer, inPtr, inputBytes.length).set(inputBytes);
+    }
 
     let outCap = Math.max(4096, inputBytes.length * 16);
-    let outPtr = e.blood_alloc(outCap, 16) >>> 0;
+    let outPtr = e.jalur_alloc(outCap, 16) >>> 0;
     try {
       let res = fn(inPtr, inputBytes.length, outPtr, outCap);
       if (res < -1) {
-        e.blood_free(outPtr, outCap);
+        e.jalur_free(outPtr, outCap, 16);
         outCap = -res;
-        outPtr = e.blood_alloc(outCap, 16) >>> 0;
+        outPtr = e.jalur_alloc(outCap, 16) >>> 0;
         res = fn(inPtr, inputBytes.length, outPtr, outCap);
       }
       if (res < 0) {
@@ -92,8 +94,10 @@ export async function loadJalur(source) {
       }
       return decoder.decode(new Uint8Array(e.memory.buffer, outPtr, res));
     } finally {
-      e.blood_free(inPtr, inputBytes.length);
-      e.blood_free(outPtr, outCap);
+      if (inputBytes.length > 0) {
+        e.jalur_free(inPtr, inputBytes.length, 16);
+      }
+      e.jalur_free(outPtr, outCap, 16);
     }
   }
 

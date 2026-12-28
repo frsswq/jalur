@@ -7,7 +7,7 @@ import { JalurError, loadJalur } from "./index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
-const wasmPath = path.join(repoRoot, "jalur.wasm");
+const wasmPath = process.env.JALUR_WASM_PATH || path.join(repoRoot, "jalur.wasm");
 
 const jalur = await loadJalur(wasmPath);
 assert.equal(jalur.abiVersion, 1);

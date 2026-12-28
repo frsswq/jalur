@@ -521,7 +521,7 @@ async function main() {
   const wasmPath = path.join(repoRoot, "jalur.wasm");
   if (!fs.existsSync(wasmPath)) {
     throw new Error(
-      `Missing ${wasmPath}. Build it first:\n  blood build jalur --release --target wasm32-unknown-unknown --emit cdylib -o ./jalur.wasm`,
+      `Missing ${wasmPath}. Build it first:\n  cargo build -p jalur-cdylib --release --target wasm32-unknown-unknown && cp target/wasm32-unknown-unknown/release/jalur.wasm ./jalur.wasm`,
     );
   }
 
